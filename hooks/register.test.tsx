@@ -48,6 +48,9 @@ const said = async (ui: any): Promise<string> => {
   const [words, buttons, pictures, moving] = await Promise.all(['Text', 'Button', 'Svg', 'Client'].map(type => ui.findAll({ type })))
   return [...words, ...buttons].map((x: any) => x.text).concat(pictures.map((x: any) => x.props.alt), moving.map((x: any) => x.props.props.alt ?? '')).join('\n')
 }
+/** A message put into the chat, as the engine tells of it: before the turn it starts, or in the middle of one. */
+const types = ($: any, text: string, kind = 'composer', door = 'prompt') =>
+  $.session.append({ door, origin: { kind }, uuid: 'u', message: { type: 'user', role: 'user', content: [{ type: 'text', text }] } })
 const names = async (ui: any) => (await ui.findAll({ type: 'Button' })).map((x: any) => x.key ?? x.props.key).filter((k: string) => k?.startsWith('stop-'))
 const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
@@ -161,7 +164,9 @@ test('pressing another chat opens it, from the band and from the pane', async ($
       await ui.press({ key })
       await ui.unmount()
     }
-  expect(ran).toEqual(Array(4).fill(['explorer.exe', 'claude://claude.ai/epitaxy/local_b']))
+  // The quick way first; where that fails, the slow one.
+  const quick = ['rundll32.exe', 'url.dll,FileProtocolHandler', 'claude://claude.ai/epitaxy/local_b']
+  expect(ran).toEqual(Array(4).fill([quick, ['explorer.exe', 'claude://claude.ai/epitaxy/local_b']]).flat())
 })
 
 test('on Linux a chat opens with the system’s own opener, and a failure is said', async ($, on) => {
@@ -436,6 +441,228 @@ test('pressing yes twice stops once, and says nothing wrong of it', async ($, on
 })
 
 const CHAT = { sessionId: 'local_c', title: 'Busy chat', state: 'working', isRunning: true, link: 'claude://claude.ai/epitaxy/local_c' }
+
+// The app says working of a chat for as long as anything runs in its background.
+test('a chat whose reply is over and that asked something needs you, whatever still runs there', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const chat = { ...CHAT, isRunning: false }
+  const { clock, toasts } = await working($, on, { kept, chats: [chat] })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const shot = { v: 1, appId: 'local_c', runs: [], agents: 0, stuck: 0 }
+  let now = T + 2000
+  const says = async (more: object) => { kept['chat:local_c'] = { ...shot, at: now, ...more }; await clock.advance(6000); now += 6000; return said(band) }
+  await band.press({ key: 'tall' })
+  await band.advance(400)
+  expect(await says({})).toMatch(/\nin background\n/)
+  expect(await says({ agents: 1 })).toMatch(/\nworking\n/)
+  expect(toasts).toEqual([])
+  expect(await says({ agents: 1, asks: true })).toMatch(/\nneeds you\n/)
+  expect(toasts).toEqual(['Busy chat needs you'])
+  // Answered: the chat takes its word back.
+  expect(await says({ agents: 1 })).not.toMatch(/needs you/)
+  await band.unmount()
+})
+
+test('a chat tells the others at once when it asks, by a question, by choices or by its last words', async ($, on) => {
+  const kept: Record<string, any> = {}
+  let answer = () => {}
+  on('tool.call', { tool: 'AskUserQuestion' }, async () => { await new Promise<void>(done => { answer = done }); return { result: {} } as any })
+  const { clock } = await working($, on, { kept })
+  const asks = async () => { await clock.advance(1); return kept['chat:local_me']?.asks }
+  const turn = async (text: string, reason = 'answer') => { await $.turn.complete({ answer: text, durationMs: 1, isAborted: false, turnId: 't', reason } as any); return asks() }
+  await $.turn.start({ text: 'go', turnId: 't' } as any)
+  expect(await asks()).toBe(false)
+  const open = $.tool.call({ tool: 'AskUserQuestion', questions: [] } as any)
+  expect(await asks()).toBe(true)
+  answer()
+  await open
+  expect(await turn('All done.')).toBe(false)
+  expect(await turn('Shall I publish **this one?**')).toBe(true)
+  // A new message is an answer.
+  await types($, 'yes')
+  await $.turn.start({ text: 'yes', turnId: 't' } as any)
+  expect(await asks()).toBe(false)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Done.', ask: 'Which one?', actions: [] } as any)
+  expect(await turn('Here are three ways.')).toBe(true)
+  await types($, 'the first')
+  await $.turn.start({ text: 'the first', turnId: 't' } as any)
+  expect(await turn('Stopped?', 'aborted')).toBe(false)
+})
+
+test('a question stands until the person answers it, not until a task ends', async ($, on) => {
+  const kept: Record<string, any> = {}
+  on('session.end', (_: any, e: any) => ({ sessionId: e.sessionId }))
+  const { clock } = await working($, on, { kept })
+  const asks = async () => { await clock.advance(1); return kept['chat:local_me']?.asks }
+  const end = (answer: string) => $.turn.complete({ answer, durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as any)
+  await $.turn.start({ text: 'go', turnId: 't' } as any)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Done.', ask: 'Which one?', actions: [] } as any)
+  await end('Three ways.')
+  expect(await asks()).toBe(true)
+  // A build that ended wakes Claude: at work again, and the question is still open.
+  for (const [kind, text] of [['task-notification', ''], ['task-notification', '<task-notification>\n<task-id>b1</task-id>'], ['scheduled-trigger', 'check the deploy'], ['peer', 'look at this']] as const) {
+    await types($, text, kind)
+    await $.turn.start({ text, turnId: 't2' } as any)
+    expect(await asks()).toBe(true)
+    await end('The build passed.')
+    expect(await asks()).toBe(true)
+  }
+  // Closed by Claude itself, with nothing left to ask.
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'All done.' } as any)
+  expect(await asks()).toBe(false)
+  await end('Shall I?')
+  expect(await asks()).toBe(true)
+  const since = kept['chat:local_me'].since
+  expect(since).toBeGreaterThan(0)
+  // Typed while Claude is at work again: no turn starts for it.
+  await $.turn.start({ text: '', turnId: 't3' } as any)
+  await types($, '<system-reminder>\nThe user sent a new message while you were working:\nyes\n</system-reminder>', 'composer', 'delivery')
+  expect(await asks()).toBe(false)
+  expect(kept['chat:local_me'].since).toBe(undefined)
+  await end('Shall I?')
+  // Choices picked from answer what was open before them.
+  await $.turn.start({ text: '', turnId: 't4' } as any)
+  expect(await asks()).toBe(true)
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as any)
+  expect(await asks()).toBe(false)
+  await end('Shall I?')
+  expect(await asks()).toBe(true)
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as any)
+  expect(await asks()).toBe(false)
+})
+
+test('a question asked before the mod was loaded again is still known', async ($, on) => {
+  const kept: Record<string, any> = {}
+  on('session.messages', () => ({ value: [
+    { role: 'user', text: 'go', toolUses: [] },
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'x', tool: 'mcp__ccd_turn__wrap_up', input: { recap: 'r', ask: 'Which?' } }] },
+    { role: 'user', text: '', toolUses: [] }, { role: 'assistant', text: 'Three ways.', toolUses: [] },
+  ] }) as any)
+  const clock = engine(on, {}, [], kept)
+  await start($)
+  await clock.advance(11_000)
+  expect(kept['chat:local_me']?.asks).toBe(true)
+})
+
+test('loaded again, a chat goes by what it last said of itself: messages leave out an answer typed mid-reply', async ($, on) => {
+  const kept: Record<string, any> = { 'chat:local_me': { v: 1, at: T, appId: 'local_me', runs: [], agents: 0, stuck: 0, asks: false, left: false } }
+  on('session.messages', () => ({ value: [
+    { role: 'user', text: 'go', toolUses: [] },
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'x', tool: 'mcp__ccd_turn__wrap_up', input: { recap: 'r', ask: 'Which?' } }] },
+    { role: 'assistant', text: 'Doing the first.', toolUses: [] },
+  ] }) as any)
+  const clock = engine(on, {}, [], kept)
+  await start($)
+  await clock.advance(11_000)
+  expect(kept['chat:local_me'].asks).toBe(false)
+})
+
+test('loaded again, an open question keeps its age, so nobody is told of it twice', async ($, on) => {
+  const kept: Record<string, any> = { 'chat:local_me': { v: 1, at: T, appId: 'local_me', runs: [], agents: 0, stuck: 0, asks: true, left: true, since: 7 } }
+  const clock = engine(on, {}, [], kept)
+  await start($)
+  await clock.advance(11_000)
+  expect([kept['chat:local_me'].asks, kept['chat:local_me'].since]).toEqual([true, 7])
+})
+
+test('other chats shown again, or a computer that slept, bring no old news', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const chat = { ...CHAT }
+  const { clock, toasts } = await working($, on, { kept, chats: [chat] })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(11_000)
+  await pane.press({ key: 'others' })
+  chat.state = 'needs_input'
+  await clock.advance(200_000)
+  await pane.press({ key: 'others' })
+  await clock.advance(20_000)
+  expect(await said(pane)).toMatch(/needs you/)
+  expect(toasts.filter(t => /Busy/.test(t))).toEqual([])
+  await pane.unmount()
+})
+
+test('each press on the motion button goes on to the next, and every chat keeps to it', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  await working($, on, { kept })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const count = async (type: string) => (await band.findAll({ type })).length + (await pane.findAll({ type })).length
+  const moving = async () => [...await band.findAll({ type: 'Client' }), ...await pane.findAll({ type: 'Client' })].filter((x: any) => /frames/.test(x.props.module)).length
+  expect(await moving()).toBeGreaterThan(0)
+  await pane.press({ key: 'motion' })
+  expect(kept.motion).toBe('still')
+  expect([await moving(), await count('Svg') > 0]).toEqual([0, true])
+  // The rows are there at once.
+  await band.press({ key: 'tall' })
+  expect(await band.find({ key: 'slide' })).toBe(undefined)
+  expect(await band.find({ key: 'stop-id-engine' })).toBeDefined()
+  await pane.press({ key: 'motion' })
+  expect([kept.motion, await count('Client'), await count('Svg')]).toEqual(['light', 0, 0])
+  // No blocks in place of the bars either: those are a terminal's.
+  const filled = async (ui: any) => (await ui.findAll({ type: 'Box' })).filter((x: any) => x.props.backgroundColor === 'suggestion' || x.props.backgroundColor === 'success').length
+  expect([await filled(band), await filled(pane)]).toEqual([0, 0])
+  // A terminal is as it was, and has no such button.
+  const shell = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await shell.find({ key: 'motion' })).toBe(undefined)
+  expect(await shell.find({ key: 'alerts' })).toBeDefined()
+  expect((await shell.findAll({ type: 'Client' })).length).toBeGreaterThan(0)
+  await shell.unmount()
+  expect(await said(band)).toMatch(/build-it/)
+  await pane.press({ key: 'motion' })
+  expect(kept.motion).toBe('full')
+  expect(await moving()).toBeGreaterThan(0)
+  await band.unmount()
+  await pane.unmount()
+})
+
+test('More and Less slide the rows, turn round when pressed on the way, and are plain when less motion is asked for', async ($, on) => {
+  const { clock } = await working($, on, { chats: [CHAT] })
+  await clock.advance(6000)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const tall = async () => (await band.find({ key: 'slide' })) === undefined ? undefined : (await band.findAll({ type: 'Box', in: 'slide' } as any)).map((x: any) => x.props.height).filter((x: any) => x !== undefined)[0]
+  await band.press({ key: 'tall' })
+  expect(await tall()).toBe(1)
+  await band.advance(80)
+  const half = await tall()
+  expect(half).toBeGreaterThan(1.5)
+  // Its buttons are the same ones all the way.
+  expect(await band.find({ key: 'line-chat-local_c' })).toBeDefined()
+  await band.press({ key: 'tall' })
+  expect(Math.abs((await tall()) - half)).toBeLessThan(1)
+  await band.advance(400)
+  expect(await tall()).toBe(undefined)
+  expect(await said(band)).not.toMatch(/Busy chat/)
+  await band.press({ key: 'tall' })
+  await band.advance(400)
+  expect(await tall()).toBe(undefined)
+  expect(await said(band)).toMatch(/Busy chat/)
+  // Asked on the way shut: once, by its row, and then by the line.
+  await band.press({ key: 'tall' })
+  await band.advance(50)
+  await band.press({ key: 'stop-id-engine' })
+  const yes = async () => (await band.findAll({ type: 'Button' })).filter((x: any) => (x.key ?? x.props.key) === 'yes-id-engine').length
+  expect(await yes()).toBe(1)
+  await band.advance(400)
+  expect(await yes()).toBe(1)
+  await band.press({ key: 'no-id-engine' })
+  await band.press({ key: 'tall' })
+  await band.advance(400)
+  await band.setMotionReduced(true)
+  await band.press({ key: 'tall' })
+  await band.advance(40)
+  expect(await said(band)).not.toMatch(/Busy chat/)
+  await band.unmount()
+  const narrow = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 52 }, surface: 'desktop' })
+  await narrow.press({ key: 'tall' })
+  await narrow.advance(400)
+  expect(await narrow.find({ key: 'stop-wf_9' })).toBeDefined()
+  await narrow.press({ key: 'tall' })
+  expect(await narrow.find({ key: 'stop-wf_9' })).toBeDefined()
+  await narrow.advance(400)
+  expect(await narrow.find({ key: 'stop-id-engine' })).toBe(undefined)
+  await narrow.unmount()
+})
+
 for (const [chatSaid, told] of [['Stopped session "Busy chat".', /^Stopped Claude’s reply in Busy chat\.$/], ['Session "Busy chat" is idle; nothing to stop.', /^Could not stop Busy chat: Session "Busy chat" is idle; nothing to stop\.$/]] as const)
   test(`stopping another chat says how it went: ${chatSaid}`, async ($, on) => {
     const { clock, toasts, asked } = await working($, on, { chatSaid, chats: [CHAT, { ...CHAT, sessionId: 'local_d', title: 'Only a server left', isRunning: false }] })
@@ -489,6 +716,8 @@ for (const surface of SURFACES)
     expect(stops.map(e => e.task_id)).toEqual(['id-engine'])
     expect(await said(band)).not.toMatch(/Stop this agent\?/)
     await band.press({ key: 'tall' })
+    // On the desktop they slide shut first.
+    if (surface === 'desktop') await (band as any).advance(400)
     expect(await said(band)).not.toMatch(/Dev server/)
     // Opened in another chat: this one follows at its next poll.
     kept.isTall = true

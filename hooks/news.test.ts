@@ -61,6 +61,14 @@ describe('alerts', () => {
     expect(chatNewsOf([chat('needs_input')], [chat('needs_input')])).toEqual([])
     expect(chatNewsOf([chat('working')], [chat('working', 2)])).toEqual(['Billing: 2 agents may be stuck'])
   })
+  test('one question is told of once, however often the app forgets it and thinks of it again', () => {
+    const told = new Set<string>()
+    const chat = (state: string, since: number): OtherChat => ({ id: 'x', title: 'Billing', state, link: '', work: { v: 1, at: T, appId: 'x', runs: [], agents: 0, stuck: 0, asks: true, since } })
+    expect(chatNewsOf([], [chat('needs_input', 5)], told)).toEqual(['Billing needs you'])
+    expect(chatNewsOf([chat('needs_input', 5)], [], told)).toEqual([])
+    expect(chatNewsOf([], [chat('needs_input', 5)], told)).toEqual([])
+    expect(chatNewsOf([], [chat('needs_input', 9)], told)).toEqual(['Billing needs you'])
+  })
 })
 
 describe('time left', () => {

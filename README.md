@@ -20,6 +20,11 @@
   <a href="#privacy">Privacy</a>
 </p>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/demo-dark.png">
+  <img src="pictures/demo-light.png" alt="A moving demo. The line above the prompt box says recipe-search, Build 1 of 4, about 30 minutes left, 1 chat needs you. More is pressed, and rows slide open for three agents, a background task and two other chats. Then Less slides them shut">
+</picture>
+
 In the desktop app every agent is a small crab, dressed for its job. You choose how much you see.
 
 **Collapsed:** one line, right above your prompt box.
@@ -31,7 +36,7 @@ In the desktop app every agent is a small crab, dressed for its job. You choose 
 
 **More:** press **More**, and rows open under the line for your agents and background tasks. If there are many, the ones
 that need you come first and the rest are counted. Your other chats come last, under **Other chats**: each is a link that
-says whether it is working, finished or needs you. **Less** folds them away again.
+says whether it is working, finished or needs you, for example because it asked you something. **Less** folds them away again.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/more-dark.png">
@@ -294,6 +299,26 @@ In the panel, press **Hide** beside **Other chats**, or the bell at the top: gre
 **Alerts on**, and grey with a line through the bell says **Alerts off**. Hiding your other chats
 also stops their alerts.
 
+</details>
+
+<details>
+<summary><b>Can it move less, or be lighter?</b></summary>
+<br>
+
+Yes, in the desktop app. At the top of the panel, press the small button that says **Animated**. Each press goes on to the next:
+
+- **Animated**: the crabs move and the rows slide.
+- **Still**: the same pictures, but only the clocks move.
+- **Text only**: no crabs and no bars, just the words. This is the lightest.
+
+All your chats follow what you pick, within about ten seconds. A terminal has no pictures to begin with, so it has no such button.
+
+</details>
+
+<details>
+<summary><b>When do alerts come?</b></summary>
+<br>
+
 Alerts come when an agent may be stuck, when a workflow finishes or fails, and when another chat needs you,
 fails or has an agent that may be stuck.
 
@@ -303,8 +328,8 @@ fails or has an agent that may be stuck.
 
 Nothing leaves your computer. The mod reads this chat's own files under `~/.claude/projects` and asks the
 desktop app for your list of chats. It keeps a short summary of each chat (workflow and phase names,
-counts and times), how long the last 60 workflow agents took, and whether you turned alerts or
-other chats off or left the rows under the line open. The only program it starts is the one that opens a chat
+counts and times, and whether it is waiting for you), how long the last 60 workflow agents took, and whether you turned alerts or
+other chats off, left the rows under the line open or chose to have less movement. The only program it starts is the one that opens a chat
 when you press its name.
 
 ## License and credits

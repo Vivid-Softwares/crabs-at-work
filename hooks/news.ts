@@ -65,12 +65,21 @@ export const newsOf = (seen: Seen | null, b: Board, now: number): { seen: Seen; 
   }
 }
 
-/** Another chat that has just come to need the person, in a line each. */
-export const chatNewsOf = (old: OtherChat[] | null, next: OtherChat[]): string[] => {
+/**
+ * Another chat that has just come to need the person, in a line each. `told` keeps the questions already
+ * told of: the app forgets one that was looked at and left, and thinks of it again when the chat stirs.
+ */
+export const chatNewsOf = (old: OtherChat[] | null, next: OtherChat[], told: Set<string> = new Set()): string[] => {
+  const isFresh = (c: OtherChat) => {
+    if (!c.work?.since) return true
+    const key = `${c.id} ${c.work.since}`
+    return !told.has(key) && !!told.add(key)
+  }
+  const waits = new Set(next.filter(c => c.state === 'needs_input' && isFresh(c)).map(c => c.id))
   if (old === null) return []
   return next.flatMap(c => {
     const was = old.find(o => o.id === c.id)
-    if (c.state === 'needs_input' && was?.state !== 'needs_input') return [`${c.title} needs you`]
+    if (waits.has(c.id) && was?.state !== 'needs_input') return [`${c.title} needs you`]
     if (c.state === 'failed' && was?.state !== 'failed') return [`${c.title} failed`]
     const stuck = c.work?.stuck ?? 0
     // Its numbers come and go with its reports, so only a rise within one counts.

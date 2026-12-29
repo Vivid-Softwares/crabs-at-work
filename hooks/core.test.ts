@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
-  addBeat, brief, doingOf, EMPTY, endById, endingsOf, foldBacked, foldFiles, healthOf, heard, joinOthers, launchesIn, MINUTE, noteOf, parseApp, parseJournal, parseRunRecord, parseScript, phasesOf, progressOf, segmentsOf, setCost, SLOTS, snapshotOf, span, spansOf, startAgent, startTask, stepEnded, stepStarted, toolEnded, toolStarted, unlistedRuns, upsertRun,
+  addBeat, brief, doingOf, EMPTY, endById, endingsOf, foldBacked, foldFiles, healthOf, heard, askedIn, isAnswer, joinOthers, launchesIn, MINUTE, noteOf, parseApp, parseJournal, parseRunRecord, parseScript, phasesOf, progressOf, segmentsOf, setCost, SLOTS, snapshotOf, span, spansOf, startAgent, startTask, stepEnded, stepStarted, toolEnded, toolStarted, unlistedRuns, upsertRun,
 } from './core'
+import type { Snapshot } from '../types'
+import type { AppRow } from './core'
 import { TRACK_H, drawn, trackOf, trackSvg, windowOf } from './svg'
 import { costOf, dollarsOf, priceOfTally, tally } from './cost'
 import { parseSteps } from './steps'
@@ -144,6 +146,70 @@ describe('the rest', () => {
     expect(got.map(c => [c.id, c.link])).toEqual([['n', 'claude://claude.ai/epitaxy/n'], ['w', '']])
     expect(got[1]!.work!.runs[0]!.total).toBe(3)
     expect(got[1]!.work!.stuck).toBe(1)
+  })
+  test('other chats: what a chat says of itself comes before the app’s working', () => {
+    const shot = (x: object) => [{ ...snapshotOf(EMPTY, 'w', NOW), ...x }]
+    const of = (state: string, isRunning: boolean, x: object | null) => joinOthers([{ id: 'w', title: 'W', state, link: '', isRunning }], x === null ? [] : shot(x), 'me', NOW)[0]?.state
+    expect(of('working', true, { asks: true })).toBe('needs_input')
+    expect(of('working', true, {})).toBe('working')
+    expect(of('working', false, null)).toBe('background')
+    expect(of('working', false, { agents: 2 })).toBe('working')
+    expect(of('idle', false, { agents: 2, asks: true })).toBe('needs_input')
+    // Seen and left, with nothing running.
+    expect(of('idle', false, { asks: true })).toBe(undefined)
+    expect(of('unread', false, { asks: true })).toBe('needs_input')
+    expect(of('failed', false, { asks: true })).toBe('failed')
+  })
+  test('a question from before is read from the chat’s own words', () => {
+    const user = (text: string) => ({ role: 'user', text })
+    const claude = (text: string, ask?: string) => ({ role: 'assistant', text, toolUses: ask === undefined ? [] : [{ tool: 'mcp__ccd_turn__wrap_up', input: { ask } }] })
+    const note = user('<task-notification>\n<task-id>b</task-id>')
+    expect(askedIn([user('go'), claude('', 'Which?'), user(''), claude('Three ways.')])).toBe(true)
+    expect(askedIn([user('go'), claude('Shall I?'), note, claude('The build passed.')])).toBe(true)
+    expect(askedIn([user('go'), claude('', 'Which?'), note, claude('', ''), claude('Done.')])).toBe(false)
+    expect(askedIn([user('go'), claude('', 'Which?'), claude('Pick.'), user('the first')])).toBe(false)
+    // A question in the middle of a reply was only said to itself.
+    expect(askedIn([user('go'), claude('Why is it red?'), user(''), claude('Fixed.')])).toBe(false)
+    expect(askedIn([user('go'), claude('Shall I?'), user('<command-name>/reload-plugins</command-name>')])).toBe(true)
+    expect(askedIn([user('go'), claude('Shall I?'), user('<command-name>/model</command-name>'), user('<local-command-stdout>Set</local-command-stdout>')])).toBe(true)
+    // Choices: picked from, they close what was open before them; not yet, they are a question.
+    const choices = (x: object) => ({ role: 'assistant', text: '', toolUses: [{ tool: 'AskUserQuestion', input: {}, ...x }] })
+    expect(askedIn([user('go'), claude('Shall I?'), note, choices({ text: 'the first' }), claude('Doing it.')])).toBe(false)
+    expect(askedIn([user('go'), choices({})])).toBe(true)
+    expect(askedIn([user('go'), claude('Shall I?'), user('<agent-message from="a"> [Subagent hand-back] The report'), claude('Noted.')])).toBe(true)
+    expect(askedIn([])).toBe(false)
+  })
+  test('a chat the app has put to sleep still waits for its answer', () => {
+    const row = (state: string, isRunning = false): AppRow => ({ id: 'x', title: 'Billing', state, isRunning, link: '' })
+    const said: Snapshot = { v: 1, at: NOW - 30 * MINUTE, appId: 'x', runs: [], agents: 2, stuck: 1, asks: true, left: true, since: 5 }
+    const got = (r: AppRow, x: Partial<Snapshot> = {}) => joinOthers([r], [{ ...said, ...x }], 'me', NOW)[0]
+    expect(got(row('unread'))).toMatchObject({ state: 'needs_input', work: { agents: 0, stuck: 0, since: 5 } })
+    // Seen and left, answered, or at work again: its old word no longer holds.
+    expect(got(row('idle'))).toBe(undefined)
+    expect(got(row('unread'), { asks: false, left: false })?.state).toBe('unread')
+    expect(got(row('working', true))?.state).toBe('working')
+    // An approval goes with the chat that asked for it.
+    expect(got(row('unread'), { left: false })?.state).toBe('unread')
+  })
+  test('only the person’s own words or picture answer a question', () => {
+    // As the engine hands them over: seen in a log of each kind.
+    const row = (kind: string, text: string, x: object = {}) => ({ door: 'prompt', origin: { kind }, message: { content: [{ type: 'text', text }] }, ...x })
+    const late = '<system-reminder>\nThe user sent a new message while you were working:\nthe first\n\nThis is how Claude Code surfaces messages the user sends mid-turn. Address it.\n</system-reminder>'
+    const noted = '<system-reminder>\nA note\n</system-reminder>'
+    expect(isAnswer(row('composer', 'the first'))).toBe(true)
+    expect(isAnswer(row('unclassified', 'the first'))).toBe(true)
+    expect(isAnswer(row('composer', '<system-reminder>\nA note\n</system-reminder>\nthe first'))).toBe(true)
+    expect(isAnswer(row('composer', late, { door: 'delivery' }))).toBe(true)
+    expect(isAnswer(row('composer', late.replace('the first', `${noted}\nthe first`), { door: 'delivery' }))).toBe(true)
+    expect(isAnswer(row('composer', late.replace('the first', noted), { door: 'delivery' }))).toBe(false)
+    expect(isAnswer({ door: 'prompt', origin: { kind: 'composer' }, message: { content: [{ type: 'image' }] } })).toBe(true)
+    for (const kind of ['scheduled-trigger', 'peer', 'peer-send-message', 'task-notification', 'auto-continuation']) expect(isAnswer(row(kind, 'check the deploy'))).toBe(false)
+    expect(isAnswer(row('composer', '<system-reminder>\nA note\n</system-reminder>'))).toBe(false)
+    expect(isAnswer(row('composer', '<side-sessions-event>x</side-sessions-event>'))).toBe(false)
+    expect(isAnswer(row('unclassified', late.replace('the first', '<side-sessions-event>x'), { door: 'delivery' }))).toBe(false)
+    expect(isAnswer(row('unclassified', 'one', { message: { isMeta: true, content: 'one' } }))).toBe(false)
+    expect(isAnswer(row('composer', 'to an agent', { agentId: 'a' }))).toBe(false)
+    expect(isAnswer(row('engine', 'the first', { door: 'queue' }))).toBe(false)
   })
   test('a note leaves out the opening cd and long folders', () => {
     expect(noteOf({ command: 'cd C:/Users/me/Documents/app/tree; npm test' })).toBe('npm test')

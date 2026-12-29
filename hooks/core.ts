@@ -601,6 +601,67 @@ export const byUrgency = (agents: Agent[], now: number): Agent[] => {
 
 // ---- Other chats
 
+const ASKING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode'])
+
+/** Whether a call is itself a question that waits for its answer. */
+export const isQuestion = (tool: string): boolean => ASKING_TOOLS.has(tool)
+
+/** What closing a reply says of a question to the person: one is left open, none is, or null for any other call. */
+export const leavesQuestion = (tool: string, input: unknown): boolean | null => (/__wrap_up$/.test(tool) ? str(obj(input).ask).trim() !== '' : null)
+
+/** Whether a reply ends by asking something. */
+export const endsAsking = (text: unknown): boolean => /[?？][\s*_)"'”’`]*$/.test(str(text))
+
+/** Whether words come from the person, and not from a finished task, another chat, a command or the engine: only those answer a question. */
+export const isTyped = (text: unknown): boolean => {
+  const all = str(text).trim()
+  // Typed while Claude was at work: the engine hands it over inside a note of its own.
+  const late = /^<system-reminder>\s*The user sent a new message[^\n]*\n([\s\S]*)<\/system-reminder>$/.exec(all)?.[1]?.split('\n\nThis is how Claude Code')[0]
+  // The app may put a note before the person's own words.
+  const own = (late ?? all).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
+  return own !== '' && !/^(<(task-notification|agent-message|teammate-message|cross-session-message|side-sessions-event|ci-monitor-event|system-reminder|local-command|command-name)|\[(SYSTEM NOTIFICATION|MESSAGE FROM NON-USER|Subagent hand-back|Request interrupted)|Another Claude session sent|\/reload-plugins\b)/.test(own)
+}
+
+/** Those a person's own message can come under. A schedule, a finished task and another chat each have a kind of their own. */
+const PERSON = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
+
+/** Whether a row just added to the chat is the person answering: words, or a picture alone. */
+export const isAnswer = (e: { door: string; origin: { kind: string }; agentId?: string; message: { isMeta?: boolean; content: unknown } }): boolean => {
+  const { content, isMeta } = e.message
+  if (e.agentId !== undefined || isMeta || !PERSON.has(e.origin.kind) || (e.door !== 'prompt' && e.door !== 'delivery')) return false
+  const isPicture = e.door === 'prompt' && textOf(content).trim() === '' && Array.isArray(content) && content.some(b => /^(image|document)$/.test(str(obj(b).type)))
+  return isPicture || isTyped(textOf(content))
+}
+
+type SaidTool = { tool: string; input?: unknown; result?: unknown; text?: string; isError?: boolean }
+
+/** Whether a question from before this mod was loaded still stands: read from the chat's own words, the newest first. */
+export const askedIn = (messages: readonly { role: string; text: string; toolUses?: readonly SaidTool[] }[]): boolean => {
+  // Only the last words of a reply can leave a question.
+  let isLast = true
+  for (const m of [...messages].reverse()) {
+    if (m.role === 'user') {
+      if (isTyped(m.text)) return false
+      if (m.text.trim() !== '') isLast = true
+      continue
+    }
+    if (isLast && m.text.trim() !== '') {
+      if (endsAsking(m.text)) return true
+      isLast = false
+    }
+    for (const use of [...(m.toolUses ?? [])].reverse()) {
+      // Choices that were picked from answered whatever was open before them.
+      if (isQuestion(use.tool)) return use.result === undefined && use.text === undefined && !use.isError
+      const left = leavesQuestion(use.tool, use.input)
+      if (left !== null) return left
+    }
+  }
+  return false
+}
+
+/** Whether this chat waits for the person: for an approval, or for the answer to a question, also while a task that ended has Claude at work again. */
+export const isAsking = (b: Board): boolean => b.main.waitingFor !== '' || b.main.open.some(t => isQuestion(t.tool)) || b.main.asks === true
+
 export const snapshotOf = (b: Board, appId: string, now: number): Snapshot => ({
   v: 1,
   at: now,
@@ -614,6 +675,8 @@ export const snapshotOf = (b: Board, appId: string, now: number): Snapshot => ({
   }),
   agents: b.agents.filter(a => a.status === 'running' && a.runId === '').length,
   stuck: b.agents.filter(a => healthOf(a, now) === 'stuck').length,
+  asks: isAsking(b),
+  left: b.main.asks === true,
 })
 
 export const isSnapshot = (x: unknown): x is Snapshot => {
@@ -621,7 +684,7 @@ export const isSnapshot = (x: unknown): x is Snapshot => {
   return o.v === 1 && num(o.at) !== null && typeof o.appId === 'string' && Array.isArray(o.runs)
 }
 
-type AppRow = { id: string; title: string; state: string; link: string; isRunning?: boolean }
+export type AppRow = { id: string; title: string; state: string; link: string; isRunning?: boolean }
 
 /** The desktop app's answer to list_sessions or get_session, as rows; null when it is neither. */
 export const parseApp = (result: unknown): AppRow[] | null => {
@@ -644,13 +707,36 @@ export const parseApp = (result: unknown): AppRow[] | null => {
   })
 }
 
-const STATE_RANK: Record<string, number> = { needs_input: 0, failed: 1, working: 2, unread: 3 }
+const STATE_RANK: Record<string, number> = { needs_input: 0, failed: 1, working: 2, background: 2, unread: 3 }
+
+/**
+ * The app says working of a chat for as long as anything runs in its background, also when Claude is done
+ * there and has asked something. What the chat says of itself comes first.
+ */
+const stateOf = (r: AppRow, work: Snapshot | null): string => {
+  const isBusy = work !== null && (work.runs.length > 0 || work.agents > 0)
+  // A question that was seen and left, with nothing running, is no news: the app calls that chat idle.
+  if (work?.asks && r.state !== 'failed' && (r.state !== 'idle' || isBusy)) return 'needs_input'
+  if (r.state !== 'working' || r.isRunning !== false) return r.state
+  return isBusy ? 'working' : 'background'
+}
+
+/**
+ * What a chat last said of itself. The app puts a chat that has been quiet for a while to sleep, and then it says
+ * no more: a question it left open still stands, but nothing runs there now.
+ */
+const wordOfChat = (r: AppRow, shots: Snapshot[], now: number): Snapshot | null => {
+  const last = shots.filter(s => s.appId === r.id).sort((x, y) => y.at - x.at)[0]
+  if (!last || now - last.at < 2 * MINUTE) return last ?? null
+  return (last.left ?? last.asks) && r.state === 'unread' && r.isRunning !== true ? { ...last, runs: [], agents: 0, stuck: 0, asks: true } : null
+}
 
 /** The other chats worth a line, those waiting on the person first. */
 export const joinOthers = (rows: AppRow[], shots: Snapshot[], selfId: string, now: number): OtherChat[] =>
   rows
     .filter(r => r.id !== selfId)
-    .map(r => ({ ...r, work: shots.filter(s => s.appId === r.id && now - s.at < 2 * MINUTE).sort((x, y) => y.at - x.at)[0] ?? null }))
+    .map(r => ({ ...r, work: wordOfChat(r, shots, now) }))
+    .map(r => ({ ...r, state: stateOf(r, r.work) }))
     .filter(r => r.state in STATE_RANK || (r.work !== null && (r.work.runs.length > 0 || r.work.agents > 0)))
     .sort((x, y) => (STATE_RANK[x.state] ?? 2) - (STATE_RANK[y.state] ?? 2))
     .slice(0, 12)

@@ -1,6 +1,6 @@
 {
   "name": "crabs-at-work",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "See what every workflow, agent, background task and other chat is doing, whether it looks stuck, and stop any of them.",
   "author": {
     "name": "Vivid Software"

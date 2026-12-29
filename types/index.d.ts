@@ -69,6 +69,8 @@ export type Main = {
   lastAt: number
   waitingFor: string
   open: OpenTool[]
+  /** Claude's last reply ended with a question that nobody has answered yet. */
+  asks?: boolean
 }
 
 export type Board = { main: Main; runs: Run[]; agents: Agent[]; tasks: Task[] }
@@ -81,10 +83,21 @@ export type Snapshot = {
   runs: { name: string; phase: string; done: number; total: number; progress: number; startedAt: number }[]
   agents: number
   stuck: number
+  /** It waits for the person: for an approval, or for the answer to a question. */
+  asks?: boolean
+  /** Whether it is a question left open by a reply: what the chat goes by when it is loaded again. */
+  left?: boolean
+  /** Since when it waits, so that one question is told of once. */
+  since?: number
 }
 
-/** `isRunning`: Claude is in the middle of a reply there; `state` says working for work in its background too. */
+/**
+ * `isRunning`: Claude is in the middle of a reply there. `state` is the app's word, put right by what the
+ * chat itself says; `background` is work left running there by a reply that has ended.
+ */
 export type OtherChat = { id: string; title: string; state: string; link: string; isRunning?: boolean; work: Snapshot | null }
+
+export type Motion = 'full' | 'still' | 'light'
 
 /**
  * `hasOthers`: the other chats are shown, not this chat alone. `isDoneFolded`:
@@ -103,6 +116,10 @@ export type View = {
   hasAlerts: boolean
   askStop: string
   isTall: boolean
+  /** `still`: the pictures stand still. `light`: words alone. Left out, everything moves. */
+  motion?: Motion
+  /** The rows under the line are on their way open or shut. */
+  slide?: '' | 'opening' | 'closing'
 }
 
 declare module 'claude-code' {

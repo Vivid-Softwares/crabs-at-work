@@ -2,7 +2,7 @@
 // the room there is; only the crabs and the pixel tracks are pictures (see svg.ts for why).
 import type { ClientProps, Color, ElementConstructor, Elements, RenderElement, SvgProps } from 'claude-code'
 
-import type { Agent, Board, Detail, OtherChat, Run, Status, Step, Task, View } from '../types'
+import type { Agent, Board, Detail, Motion, OtherChat, Run, Status, Step, Task, View } from '../types'
 import {
   type Health, type Kind, type Segment, SLOTS, byUrgency, callOf, clock, doingOf, healthOf, phaseNow, phasesOf, progressOf, segmentsOf, span,
   tokensOf, verbOf,
@@ -356,7 +356,8 @@ const Crew = (ui: Ui, s: Scene, purse: Purse, id: string, agents: Agent[], since
   purse.over = Math.max(0, purse.over - shownOver.length)
   const rest = live.length - shownLive.length + (view.isDoneFolded ? 0 : over.length - shownOver.length)
   return [
-    Key(ui, s, win.from, win.to, until === null, live.map(a => healthOf(a, now))),
+    // Words alone have no track to read.
+    ui.Svg || s.isTerminal ? Key(ui, s, win.from, win.to, until === null, live.map(a => healthOf(a, now))) : null,
     ...shownLive.map(a => AgentRow(ui, s, purse, a, win, act)),
     over.length > 0 ? <Box {...(s.isTerminal ? {} : { marginLeft: -PANE_BUTTON_PAD })}><Button key={`done-${id}`} plain dimColor label={`${view.isDoneFolded ? '▸' : '▾'} Finished · ${over.length}${view.isDoneFolded && lost > 0 ? `, ${lost} failed` : ''}`} onPress={() => act.set({ isDoneFolded: !view.isDoneFolded })} /></Box> : null,
     ...shownOver.map(a => AgentRow(ui, s, purse, a, win, act)),
@@ -392,13 +393,13 @@ const Phases = (ui: Ui, s: Scene, run: Run): RenderElement | null => {
         const share = p.total === 0 ? 0 : p.done / p.total
         return (
           <Box flexDirection="column" {...(across < phases.length ? { width: Svg ? width / PX : Math.floor(s.columns / across) - gap } : { width: `${Math.floor(100 / across)}%` as const, flexGrow: 1, flexShrink: 1, minWidth: 0 })} rowGap={s.isTerminal ? 0 : 0.15}>
-            <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
+            <Box flexDirection="row" justifyContent={hasBars(ui, s) ? 'space-between' : 'flex-start'} columnGap={1}>
               <Text size="footnote" wrap="truncate-end" maxLines={1} weight={p.state === 'now' ? 'semibold' : 'regular'} dimColor={p.state === 'next'}>{p.title}</Text>
               <Box flexShrink={0}><Text size="footnote" tabular dimColor={p.state !== 'now'}>{p.total === 0 ? (run.status === 'running' ? 'to come' : 'not used') : `${p.done}/${p.total}`}</Text></Box>
             </Box>
             {Svg
               ? Picture(ui, p.state === 'now' && !isBad ? `phase-${run.id}-${n}` : '', { ...TWINKLES, width, height: TRACK_H, isWide: true }, { draw: 'phase', facts: [width, share, look, p.state === 'next' || p.total === 0] })
-              : <Box height={1} backgroundColor="promptBorder" overflow="hidden"><Box height={1} width={`${Math.round(share * 100)}%`} backgroundColor={TONE[look]} /></Box>}
+              : s.isTerminal ? <Box height={1} backgroundColor="promptBorder" overflow="hidden"><Box height={1} width={`${Math.round(share * 100)}%`} backgroundColor={TONE[look]} /></Box> : null}
           </Box>
         )
       })}
@@ -498,6 +499,7 @@ const STATE_WORDS: Record<string, { word: string; tone: Color }> = {
   needs_input: { word: 'needs you', tone: 'warning' },
   failed: { word: 'failed', tone: 'error' },
   working: { word: 'working', tone: 'suggestion' },
+  background: { word: 'in background', tone: 'suggestion' },
   unread: { word: 'finished', tone: 'success' },
 }
 const chatState = (c: OtherChat) => STATE_WORDS[c.state] ?? STATE_WORDS.working!
@@ -511,7 +513,7 @@ const Bubble = (ui: Ui, c: OtherChat): RenderElement => {
 /** Working is the usual state; the others stand out. */
 const ChatWord = (ui: Ui, c: OtherChat): RenderElement => {
   const { Text } = ui
-  return <Text {...(chatState(c).word === 'working' ? { dimColor: true } : { color: chatState(c).tone })}>{chatState(c).word}</Text>
+  return <Text {...(chatState(c).tone === 'suggestion' ? { dimColor: true } : { color: chatState(c).tone })}>{chatState(c).word}</Text>
 }
 
 const chatWork = (c: OtherChat): string => {
@@ -655,6 +657,9 @@ type Row = {
 }
 
 /** Everything at work, one row each: the other workflows, agents with trouble first, programs, chats. */
+/** Bars are drawn as pictures, or in a terminal as blocks; with words alone there are none. */
+const hasBars = (ui: Ui, s: Scene): boolean => ui.Svg !== undefined || s.isTerminal
+
 const rowsOf = (ui: Ui, s: Scene): Row[] => {
   const { board: b, now } = s
   const live = byUrgency(b.agents.filter(a => a.status === 'running'), now)
@@ -674,16 +679,16 @@ const rowsOf = (ui: Ui, s: Scene): Row[] => {
         ...base, key: r.id, kind: 'other', name: r.name, target: targetOfRun(r, b.agents),
         word: mine.length === 0 ? 'starting' : [phaseNow(r, b.agents), `${mine.filter(a => a.status === 'done').length} of ${plural(mine.length, 'agent')} done`, failed > 0 ? `${failed} failed` : ''].filter(Boolean).join(', '),
         since: startOf(r, mine, now),
-        track: (width, isMoving) => ui.Svg
+        track: hasBars(ui, s) ? (width, isMoving) => ui.Svg
           ? Picture(ui, isMoving ? `share-${r.id}` : '', { ...TWINKLES, width, height: TRACK_H }, { draw: 'phase', facts: [width, share, 'live', false] })
-          : <Box height={1} backgroundColor="promptBorder" overflow="hidden"><Box height={1} width={`${Math.round(share * 100)}%`} backgroundColor="suggestion" /></Box>,
+          : <Box height={1} backgroundColor="promptBorder" overflow="hidden"><Box height={1} width={`${Math.round(share * 100)}%`} backgroundColor="suggestion" /></Box> : null,
       }
     }),
     ...live.map((a): Row => {
       const word = wordOf(a, now)
       return {
         ...base, key: a.id, kind: doingOf(a, now).kind, name: a.name, word: word.text, ...(word.tone ? { tone: word.tone } : {}), short: word.tone === 'error' ? 'stuck?' : word.tone ? 'quiet' : '', note: callOf(a)?.note ?? '',
-        since: a.startedAt, target: targetOfAgent(a), track: (width, isMoving) => Track(ui, s, a, win.from, win.to, isMoving, width),
+        since: a.startedAt, target: targetOfAgent(a), track: hasBars(ui, s) ? (width, isMoving) => Track(ui, s, a, win.from, win.to, isMoving, width) : null,
       }
     }),
     ...b.tasks.filter(t => t.status === 'running').map((t): Row => ({ ...base, key: t.id, kind: 'command', name: t.name, word: 'in the background', since: t.startedAt, target: targetOfTask(t) })),
@@ -789,10 +794,15 @@ const LineRow = (ui: Ui, s: Scene, r: Row, isMoving: boolean, nameW: number, act
 
 /** The most rows under the line: what is above the prompt pushes the chat up. */
 const MOST_ROWS = 6
+/** In the desktop app one line inside a `Client` is as tall as this many outside it. */
+const CLIENT_LINE = 2
+/** How tall the rows under the line are, for the slide: close is enough, it ends on their real height. */
+const openLines = (rows: number, counts: number, hasDivider: boolean): number => 0.35 + rows * 1.3 + counts * 1.5 + (hasDivider ? 1.2 : 0)
 
 /** One line, always the same height, so the prompt under it never moves; More puts a row for each thing under it. */
 export const Band = (ui: Ui, s: Scene, act: Actions | null, maxRows = 20): RenderElement => {
   const { Box, Text, Button, Svg } = ui
+  const Client = ui.Client!
   const lead = leadOf(s)
   const purse = newPurse()
   const asking = s.others.filter(c => c.state === 'needs_input')
@@ -800,18 +810,20 @@ export const Band = (ui: Ui, s: Scene, act: Actions | null, maxRows = 20): Rende
   const askLabel = isNarrow ? `${asking.length} waiting` : asking.length === 1 ? '1 chat needs you' : `${asking.length} chats need you`
   const all = act ? rowsOf(ui, s) : []
   // A narrow line has no room for the Stop of what it is about, so that keeps its row.
-  const rows = all.filter(r => r.key !== lead.about || (isNarrow && s.view.isTall && all.length > 1))
+  const rows = all.filter(r => r.key !== lead.about || (isNarrow && (s.view.isTall || s.view.slide === 'closing') && all.length > 1))
   // With room for less than a row and the count of the rest, the line stays alone.
   const canOpen = rows.length > 0 && maxRows >= (rows.some(r => r.chat) ? 5 : 3)
   const isTall = s.view.isTall && canOpen
+  // On their way shut the rows are still there, under a line that is folded already.
+  const slide = ui.Client && (s.view.motion ?? 'full') === 'full' && s.surface === 'desktop' && canOpen && s.view.slide === (s.view.isTall ? 'opening' : 'closing') ? s.view.slide : ''
   // The line, the divider, the count of the rest and a question need room too.
-  const shown = isTall ? pickRows(rows, s.view.askStop, Math.max(1, Math.min(MOST_ROWS, maxRows - 4))) : []
+  const shown = isTall || slide !== '' ? pickRows(rows, s.view.askStop, Math.max(1, Math.min(MOST_ROWS, maxRows - 4))) : []
   // What the line is about is stopped from the line: once it is open, or where there is nothing to open.
   const own = (isTall && !isNarrow) || !canOpen ? all.find(r => r.key === lead.about)?.target ?? null : null
   // A workflow's name leaves room for its bar.
   const title = lead.bar ? cutTo(lead.title, Math.max(12, Math.floor(s.columns * 0.3))) : lead.busy && Svg ? cutTo(lead.title, Math.max(20, Math.floor(s.columns * 0.36))) : lead.title
   // Once open, the chat's own row says it.
-  const waiting = act && shown.filter(r => r.chat?.state === 'needs_input').length < asking.length ? asking[0] : undefined
+  const waiting = act && (isTall ? shown.filter(r => r.chat?.state === 'needs_input').length : 0) < asking.length ? asking[0] : undefined
   const least = lead.bar ? widthOf(lead.bar.pill, 14) : 0
   const askPx = widthOf(askLabel, 14) + 24
   const titlePx = Math.min(widthOf(title, 15), lead.bar ? Infinity : 160)
@@ -836,8 +848,8 @@ export const Band = (ui: Ui, s: Scene, act: Actions | null, maxRows = 20): Rende
   // Short of room, the time left is said shorter and the other workflows go; a chat that waits is always told.
   const short = lead.end.replace('about ', '~')
   const end = isNarrow || spareWith(lead.end) < need ? short : lead.end
-  // Without pictures a line is not measured this closely.
-  const isTold = !Svg
+  // A terminal's line is not measured this closely.
+  const isTold = s.isTerminal
   // Shorter still, the time goes and then the bar's words: a workflow is always called by its name.
   const hasTime = (end !== '' || lead.since !== null) && (lead.bar === null ? isTold || !(busyPx > 0 && spareWith(end) - overPx < busyPx && widthIn(s) - fixed - overPx >= busyPx) && spareWith(end) + Math.min(widthOf(title, 15), 160) >= Math.min(widthOf(title, 15), 118) : spareWith(end) >= need)
   const spare = hasTime ? spareWith(end) : widthIn(s) - fixed
@@ -853,10 +865,10 @@ export const Band = (ui: Ui, s: Scene, act: Actions | null, maxRows = 20): Rende
   const wordRoom = spare + Math.min(widthOf(title, 15), 160) - widthOf(lead.title, 15)
   const isQuiet = lead.bar === null && lead.tone === 'warning' && /quiet/.test(lead.more)
   const isFitting = wordRoom >= Math.min(90, widthOf(lead.more, 14))
-  const words = lead.bar ? pill : !Svg || isFitting ? lead.more : isQuiet ? 'quiet' : ''
+  const words = lead.bar ? pill : s.isTerminal || isFitting ? lead.more : isQuiet ? 'quiet' : ''
   // Only a bar needs a long name cut to size; elsewhere it takes what room there is.
   // Red with no reason beside it would only alarm.
-  const isCut = Svg && !isFitting && !lead.bar
+  const isCut = !s.isTerminal && !isFitting && !lead.bar
   const name = lead.bar && pill !== '' || busyW > 0 ? title : isCut && lead.tone === 'error' && lead.kind === 'done' ? 'Last one failed' : isCut && wordRoom < 0 && s.board.main.waitingFor !== '' ? 'Needs you' : lead.title
   // The desktop app takes a plain row of words and buttons apart, sets the words on their baseline and
   // lets it all wrap. It leaves a row alone that says how wide it is.
@@ -879,29 +891,42 @@ export const Band = (ui: Ui, s: Scene, act: Actions | null, maxRows = 20): Rende
       )}
       {act && asked && <Box flexShrink={0}><Button key="asking" plain label={askLabel} onPress={() => (asking.length === 1 && asked.link ? act.goTo(asked) : act.openPane())}><Box {...(s.isTerminal ? {} : { paddingX: BUTTON_PAD })}><Text color="warning">{askLabel}</Text></Box></Button></Box>}
       {act && own && StopButton(ui, s, own, act, IN_LINE)}
-      {act && hasTall && <Button key="tall" plain dimColor label={s.view.isTall ? 'Less' : 'More'} onPress={() => act.set({ isTall: !s.view.isTall, askStop: '' })} />}
+      {act && hasTall && <Button key="tall" plain dimColor label={s.view.isTall ? 'Less' : 'More'} onPress={() => act.set({ isTall: !s.view.isTall, askStop: '', slide: s.surface !== 'desktop' ? '' : s.view.isTall ? 'closing' : 'opening' })} />}
       {act && <Button key="open" plain label="Timeline" onPress={act.openPane} />}
     </Box>
   )
   // A question stays until it is answered, also when the line has turned to something else.
-  const pending = act && !isTall ? all.find(r => r.target !== null && IN_LINE + r.target.id === s.view.askStop)?.target ?? null : own
+  // While the rows slide shut, the row still has it.
+  const pending = act && !isTall && slide === '' ? all.find(r => r.target !== null && IN_LINE + r.target.id === s.view.askStop)?.target ?? null : own
   const question = act ? StopQuestion(ui, s, pending, act, IN_LINE) : null
-  if (!act || !isTall) return question ? <Box flexDirection="column" width="100%">{line}{question}</Box> : line
+  if (!act || !isTall && slide === '') return question ? <Box flexDirection="column" width="100%">{line}{question}</Box> : line
   const chats = shown.filter(r => r.chat)
   const mine = shown.filter(r => !r.chat)
   const mineCut = rows.filter(r => !r.chat).length - mine.length
   const chatCut = rows.length - shown.length - mineCut
   const nameW = nameWidth(s, shown)
   const Rest = (words: string) => <Box {...(Svg ? { paddingLeft: MARK + 1 } : {})}><Text size="footnote" dimColor>{words}</Text></Box>
-  return (
-    <Box flexDirection="column" width="100%" rowGap={s.isTerminal ? 0 : 0.3}>
-      {s.isTerminal ? line : <Box width="100%" paddingBottom={0.35}>{line}</Box>}
-      {question}
+  const hasChats = chats.length + chatCut > 0
+  const lines = openLines(mine.length + chats.length, (mineCut > 0 ? 1 : 0) + (chatCut > 0 ? 1 : 0), hasChats)
+  const under = (
+    <Box flexDirection="column" width="100%" {...(s.isTerminal ? {} : { rowGap: 0.3, paddingTop: 0.65 })} {...(slide !== '' ? { marginBottom: -lines * CLIENT_LINE, flexShrink: 0 } : {})}>
       {mine.map(r => LineRow(ui, s, r, true, nameW, act))}
       {mineCut > 0 && Rest(`and ${mineCut} more in Timeline`)}
-      {chats.length + chatCut > 0 && Divider(ui, s, chats.length + chatCut > 1 ? 'Other chats' : 'Other chat')}
+      {hasChats && Divider(ui, s, chats.length + chatCut > 1 ? 'Other chats' : 'Other chat')}
       {chats.map(r => LineChat(ui, s, r.chat!, act))}
       {chatCut > 0 && Rest(chats.length > 0 ? `and ${plural(chatCut, 'more chat')} in Timeline` : `${plural(chatCut, 'other chat')} in Timeline`)}
+    </Box>
+  )
+  return (
+    <Box flexDirection="column" width="100%">
+      {line}
+      {question && (s.isTerminal ? question : <Box flexDirection="column" width="100%" paddingTop={0.65}>{question}</Box>)}
+      {slide === '' ? under : (
+        <Box flexDirection="column" width="100%" overflow="hidden">
+          {under}
+          <Box marginTop={-CLIENT_LINE} flexShrink={0}><Client key="slide" module="./slide.tsx" props={{ to: isTall ? 1 : 0, lines }} /></Box>
+        </Box>
+      )}
     </Box>
   )
 }
@@ -942,6 +967,27 @@ const AlertsSwitch = (ui: Ui, s: Scene, act: Actions): RenderElement => {
   )
 }
 
+const MOTIONS: Record<Motion, { label: string; next: Motion }> = {
+  full: { label: 'Animated', next: 'still' },
+  still: { label: 'Still', next: 'light' },
+  light: { label: 'Text only', next: 'full' },
+}
+/** How much moves: each press goes on to the next. */
+const MotionSwitch = (ui: Ui, s: Scene, act: Actions): RenderElement => {
+  const { Box, Text, Button } = ui
+  const { label, next } = MOTIONS[s.view.motion ?? 'full']
+  const press = () => act.set({ motion: next })
+  return (
+    <Box flexShrink={0}>
+      <Button key="motion" plain label={label} onPress={press}>
+        <Box paddingX={1.2} paddingY={0.2} borderStyle="round" borderColor="rgba(127, 127, 127, 0.3)" backgroundColor="rgba(127, 127, 127, 0.1)">
+          <Text size="footnote" weight="medium" dimColor>{label}</Text>
+        </Box>
+      </Button>
+    </Box>
+  )
+}
+
 /** The top of the pane: how things stand, then how much of what is running. */
 const Summary = (ui: Ui, s: Scene, act: Actions): RenderElement => {
   const { Box, Text, Button, Svg } = ui
@@ -951,6 +997,7 @@ const Summary = (ui: Ui, s: Scene, act: Actions): RenderElement => {
   const running = b.agents.filter(a => a.status === 'running')
   const counts = [b.runs.filter(r => r.status === 'running').length, running.length, b.tasks.filter(t => t.status === 'running').length] as const
   const isBusy = counts.some(n => n > 0)
+  const isTight = s.columns < 56
   const usd = s.chatUsd > 0 ? `${dollarsOf(s.chatUsd)}${s.isUsdPart ? '+' : ''}` : ''
   const tiles: { value: string; label: string; isOff?: boolean }[] = [
     { value: String(counts[0]), label: counts[0] === 1 ? 'workflow' : 'workflows', isOff: counts[0] === 0 },
@@ -964,8 +1011,10 @@ const Summary = (ui: Ui, s: Scene, act: Actions): RenderElement => {
       <Box flexDirection="row" alignItems="center" columnGap={1} width="100%">
         {Svg ? Crab(ui, lead.kind, lead.kind === 'done', 'top', BIG) : <Box flexShrink={0}><Text color={at.tone === 'text' ? (isBusy ? 'suggestion' : 'success') : at.tone}>●</Text></Box>}
         <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="title" weight="semibold" maxLines={3} {...(at.tone === 'text' ? {} : { color: at.tone })}>{at.text}</Text></Box>
-        {AlertsSwitch(ui, s, act)}
+        {!isTight && !s.isTerminal && MotionSwitch(ui, s, act)}
+        {!isTight && AlertsSwitch(ui, s, act)}
       </Box>
+      {isTight && <Box flexDirection="row" columnGap={1}>{!s.isTerminal && MotionSwitch(ui, s, act)}{AlertsSwitch(ui, s, act)}</Box>}
       {at.note !== '' && <Text size="footnote" dimColor>{at.note}</Text>}
       {isBusy && (s.isTerminal
         ? <Text wrap="truncate-end" maxLines={1}>{tiles.filter(t => !t.isOff).map(t => `${t.value} ${t.label}`).join('  ·  ')}</Text>
