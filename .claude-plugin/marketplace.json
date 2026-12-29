@@ -1,0 +1,12 @@
+{
+  "name": "vivid-software",
+  "owner": { "name": "Vivid Software" },
+  "metadata": { "description": "Claude mods by Vivid Software." },
+  "plugins": [
+    {
+      "name": "agent-timeline",
+      "source": "./",
+      "description": "See what every workflow, agent and background task is doing, whether it is stuck, how long is left and roughly what it costs."
+    }
+  ]
+}

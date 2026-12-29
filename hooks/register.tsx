@@ -1,0 +1,705 @@
+// Agent Timeline: what every workflow, agent, background task and other chat is
+// doing, on a band that is always there and in a pane with the full timeline.
+//
+// Ideas borrowed, with thanks, from savvy-progress (JohnnyVizz), Flightdeck,
+// GlitchDeck, Lot Map and Session Board (TsungYing), all MIT. See README.md.
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Agent, Board, Detail, OtherChat, Snapshot, View } from '../types'
+import {
+  ADOPT_MS, brief, EMPTY, EMPTY_MAIN, type Launch, MINUTE, endAgent, endById, endingsOf, foldBacked, foldFiles, heard, isSnapshot, joinOthers, launchesIn, noteOf,
+  parseApp, paceOf, parseJournal, parseRunRecord, parseScript, plain, UNSAID, sentBehind, setCost, snapshotOf, startAgent, startTask, statusOf, stepEnded, stepStarted, str, textOf,
+  toolEnded, toolStarted, unknownTasks, unlistedRuns, upsertRun,
+} from './core'
+import { type Tally, costOf, dollarsOf, priceOfTally, tally } from './cost'
+import { Band, Pane, type Actions, type Scene, type Target, type Ui } from './draw'
+import { PACE_KEPT, type News, type Seen, chatNewsOf, newsOf } from './news'
+import { STEPS_KEPT, parseSteps } from './steps'
+import { isLiveBoard } from './svg'
+
+const PANE = 'agent-timeline'
+const TITLE = 'Timeline'
+const POLL_MS = 10_000
+const APP_MS = 30_000
+/** How often the words are drawn afresh while something runs; the clocks tick by themselves. */
+const TICK_MS = 30_000
+/** The most one read may ask for. */
+const PART = 4 * 1024 * 1024
+const APP_SERVER = 'ccd_session_mgmt'
+
+const START_VIEW: View = { hasOthers: true, isDoneFolded: false, openRun: '', openAgent: '', hasAlerts: true, askStop: '' }
+/** What of the view is kept, and shared by every chat. */
+const KEPT = ['hasOthers', 'hasAlerts'] as const
+
+const board = atom({ plugin: 'agent-timeline', key: 'board' } as const, EMPTY, { shape: 'board-1' })
+const others = atom({ plugin: 'agent-timeline', key: 'others' } as const, [], { shape: 'others-1' })
+const view = atom({ plugin: 'agent-timeline', key: 'view' } as const, START_VIEW, { shape: 'view-4' })
+const detail = atom({ plugin: 'agent-timeline', key: 'detail' } as const, null, { shape: 'detail-1' })
+const chatUsd = atom({ plugin: 'agent-timeline', key: 'chatUsd' } as const, 0)
+const isUsdPart = atom({ plugin: 'agent-timeline', key: 'isUsdPart' } as const, false)
+const hasApp = atom({ plugin: 'agent-timeline', key: 'hasApp' } as const, false)
+const tick = atom({ plugin: 'agent-timeline', key: 'tick' } as const, 0)
+const pace = atom({ plugin: 'agent-timeline', key: 'pace' } as const, [])
+
+type $ = EngineInterface
+
+/** Watching must never break what it watches: a failure here is dropped. */
+const quietly = async (work: () => Promise<unknown>): Promise<void> => {
+  try {
+    await work()
+  } catch {
+    // The next event or poll sets the picture right.
+  }
+}
+const change = ($: $, fn: (b: Board, now: number) => Board): Promise<void> =>
+  quietly(async () => {
+    const now = await $.clock.now()
+    await update($, board, b => fn(b, now))
+  })
+
+/** The folder the engine keeps this chat's workflow files in, with `/` throughout. */
+const homeOf = async ($: $): Promise<string> => {
+  const { transcriptPath } = await $.session.info()
+  return transcriptPath ? transcriptPath.replace(/\\/g, '/').replace(/\.jsonl$/, '') : ''
+}
+const readText = async ($: $, path: string): Promise<string> => {
+  try {
+    return await $.fs.read(path)
+  } catch {
+    return ''
+  }
+}
+const listDir = async ($: $, path: string) => {
+  try {
+    return await $.fs.list(path)
+  } catch {
+    return []
+  }
+}
+
+/** Brings one run's picture up to date from its folder, and ends it once its record is written. */
+const refreshRun = async ($: $, home: string, id: string): Promise<void> => {
+  const dir = `${home}/subagents/workflows/${id}`
+  const [files, journal, record] = await Promise.all([
+    listDir($, dir), readText($, `${dir}/journal.jsonl`), readText($, `${home}/workflows/${id}.json`),
+  ])
+  const agents = parseJournal(journal)
+  const ended = parseRunRecord(record)
+  await change($, (b, now) => {
+    const run = b.runs.find(r => r.id === id)
+    // A record older than the run's start is that of an earlier go of the same run.
+    const isOver = ended !== null && (run === undefined || ended.endedAt === null || ended.endedAt >= run.startedAt)
+    let next = foldFiles(b, id, files, agents, now)
+    if (isOver) {
+      if (run && run.phases.length === 0 && ended.phases.length) next = upsertRun(next, { id, phases: ended.phases })
+      const at = Math.min(ended.endedAt ?? now, now)
+      // First the agents that failed: ending the run calls the rest done.
+      for (const [agent, why] of Object.entries(ended.whys)) next = endAgent(next, agent, 'failed', at, why)
+      next = endById(next, id, ended.status, at, ended.status === 'failed' ? ended.why : '')
+    }
+    return next
+  })
+}
+
+/** Where the chat's own file says these runs and commands were started, read from its end backwards. */
+const findLaunches = async ($: $, ids: string[]): Promise<Map<string, Launch>> => {
+  const found = new Map<string, Launch>()
+  if (ids.length === 0) return found
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath) return found
+  const { size } = await $.fs.stat(transcriptPath)
+  const left = new Set(ids)
+  // Parts overlap by more than such a row is long, so none is lost at a cut.
+  for (let end = size, n = 0; end > 0 && left.size > 0 && n < 40; end -= PART - 65_536, n++) {
+    const offset = Math.max(0, end - PART)
+    for (const [id, launch] of launchesIn(await $.fs.read(transcriptPath, { offset, length: end - offset }), left)) {
+      found.set(id, launch)
+      left.delete(id)
+    }
+    if (offset === 0) break
+  }
+  return found
+}
+
+/** Gives every run without a task id its own, so that it can be stopped, and the time this go of it began. */
+const findTaskIds = async ($: $): Promise<void> => {
+  const lacking = (await read($, board)).runs.filter(r => r.status === 'running' && r.taskId === '').map(r => r.id)
+  const found = await findLaunches($, lacking)
+  if (found.size > 0) await change($, b => ({ ...b, runs: b.runs.map(r => (r.taskId === '' && found.has(r.id) ? { ...r, taskId: found.get(r.id)!.taskId, startedAt: found.get(r.id)!.at || r.startedAt } : r)) }))
+}
+
+const fileOf = (home: string, a: Agent) => `${home}/subagents/${a.runId ? `workflows/${a.runId}/` : ''}agent-${a.id}`
+
+/** Prices the agents that were at work before the mod was: once when found, and once more when they end. */
+const priceFound = async ($: $, home: string): Promise<void> => {
+  if (isPricing) return
+  isPricing = true
+  try {
+    for (const a of (await read($, board)).agents.filter(x => x.isFound)) {
+      const stage = a.status === 'running' ? 'live' : 'over'
+      if (priced.get(a.id) === stage || priced.get(a.id) === 'over') continue
+      priced.set(a.id, stage)
+      await quietly(async () => {
+        const path = `${fileOf(home, a)}.jsonl`
+        const { size } = await $.fs.stat(path)
+        const replies: Tally = new Map()
+        let rest = ''
+        for (let offset = 0; offset < size; offset += PART) {
+          const text = rest + (await $.fs.read(path, { offset, length: PART }))
+          const cut = text.lastIndexOf('\n') + 1
+          tally(replies, text.slice(0, cut))
+          rest = text.slice(cut)
+        }
+        const { usd, hasUnknown, tokens } = priceOfTally(replies)
+        await change($, b => setCost(b, a.id, usd, hasUnknown, tokens))
+      })
+    }
+  } finally {
+    isPricing = false
+  }
+}
+
+/** Reads what the opened agent did last out of its own file. */
+const readDetail = async ($: $): Promise<void> => {
+  const { openAgent } = await read($, view)
+  const b = await read($, board)
+  const a = b.agents.find(x => x.id === openAgent)
+  const old = await read($, detail)
+  if (!a) {
+    if (old) await update($, detail, () => null)
+    return
+  }
+  // Nothing more is written once it is over and was read since.
+  if (old?.agentId === a.id && a.endedAt !== null && old.readAt > a.endedAt + POLL_MS) return
+  const home = await homeOf($)
+  let read_ = parseSteps('')
+  try {
+    const path = `${fileOf(home, a)}.jsonl`
+    const { size } = await $.fs.stat(path)
+    for (const want of [512 * 1024, PART]) {
+      const offset = Math.max(0, size - want)
+      read_ = parseSteps(await $.fs.read(path, { offset, length: want }))
+      if (offset === 0 || read_.steps.length >= STEPS_KEPT) break
+    }
+  } catch {
+    // No file yet, or none for this kind of agent: the row still says what is known.
+  }
+  const { steps, end } = read_
+  let why = ''
+  if (a.status === 'failed' || a.status === 'stopped') {
+    const isByUser = a.status === 'stopped' && /"stoppedByUser"\s*:\s*true/.test(await readText($, `${fileOf(home, a)}.meta.json`))
+    const run = b.runs.find(r => r.id === a.runId)
+    why = isByUser ? 'You stopped it.'
+      : end.state === 'failed' ? end.why
+      : a.why ? a.why
+      : end.state === 'stopped' ? end.why
+      : a.status === 'stopped' && run?.status === 'stopped' ? 'Its workflow was stopped.'
+      : a.status === 'failed' ? 'It ended without saying why.' : ''
+  }
+  const next: Detail = { agentId: a.id, steps, why, readAt: await $.clock.now() }
+  // Another may have been opened meanwhile.
+  if ((await read($, view)).openAgent === a.id) await update($, detail, d => (d && JSON.stringify({ ...d, readAt: 0 }) === JSON.stringify({ ...next, readAt: 0 }) ? d : next))
+}
+
+/** Sets the board right by the engine's own list of what runs in the background. */
+const noteBacked = async ($: $, list: Parameters<typeof foldBacked>[1] | undefined): Promise<void> => {
+  if (!Array.isArray(list)) return
+  const asOf = await $.clock.now()
+  let starts = new Map<string, Launch>()
+  await quietly(async () => {
+    starts = await findLaunches($, unknownTasks(await read($, board), list))
+  })
+  await quietly(async () => {
+    // One no longer listed may just have ended: its own record says how.
+    const gone = unlistedRuns(await read($, board), list, asOf)
+    const home = gone.length > 0 ? await homeOf($) : ''
+    if (home) for (const id of gone) await refreshRun($, home, id)
+  })
+  await change($, b => foldBacked(b, list, starts, asOf))
+}
+
+/** Adds what agents took to what every chat knows. */
+const learn = async ($: $, took: number[]): Promise<void> => {
+  await $.store.set('pace', [...(await keptPace($)), ...took].slice(-PACE_KEPT))
+  await recallPace($)
+}
+const keptPace = async ($: $): Promise<number[]> => {
+  const kept = await $.store.get('pace')
+  return Array.isArray(kept) ? kept.filter((x): x is number => typeof x === 'number' && x > 0) : []
+}
+const recallPace = async ($: $): Promise<void> => {
+  const kept = await keptPace($)
+  await update($, pace, old => (JSON.stringify(old) === JSON.stringify(kept) ? old : kept))
+}
+
+/** Runs already going when the mod loads: their folders are fresh and hold no final record. */
+const adoptRuns = async ($: $, home: string): Promise<void> => {
+  const root = `${home}/subagents/workflows`
+  const [dirs, records, scripts, now] = await Promise.all([
+    listDir($, root), listDir($, `${home}/workflows`), listDir($, `${home}/workflows/scripts`), $.clock.now(),
+  ])
+  // With nothing learnt yet, this chat's earlier runs show how long an agent usually takes.
+  const isNew = !Array.isArray(await $.store.get('pace'))
+  const past: number[] = []
+  for (const { name: id } of dirs.filter(d => d.name.startsWith('wf_'))) {
+    const endedAt = records.find(r => r.name === `${id}.json`)?.mtimeMs ?? 0
+    const files = await listDir($, `${root}/${id}`)
+    const wroteAt = Math.max(0, ...files.map(f => f.mtimeMs))
+    // Work done after the record was written is that of a later go.
+    if (endedAt && wroteAt < endedAt + 5000) {
+      if (isNew && past.length < PACE_KEPT) past.push(...paceOf(files))
+      continue
+    }
+    if (now - wroteAt > ADOPT_MS) continue
+    const script = scripts.find(s => s.name.includes(id))
+    const meta = parseScript(script ? await readText($, `${home}/workflows/scripts/${script.name}`) : '')
+    const starts = files.filter(f => f.name.endsWith('.meta.json') && f.mtimeMs > endedAt).map(f => f.mtimeMs)
+    await change($, b =>
+      b.runs.some(r => r.id === id)
+        ? b
+        : upsertRun(b, {
+            id, name: meta.name || 'Workflow', summary: meta.summary, phases: meta.phases, dir: `${root}/${id}`,
+            startedAt: starts.length > 0 || endedAt === 0 ? Math.min(now, ...starts) : endedAt + 1,
+          }),
+    )
+    await refreshRun($, home, id)
+  }
+  if (past.length > 0) await learn($, past)
+  await quietly(() => findTaskIds($))
+}
+
+/** Sets agents right by the engine's own list: ones that ended unheard, ones that were there before the mod. */
+const refreshAgents = async ($: $): Promise<void> => {
+  const list = await $.agent.list()
+  await change($, (b, now) => {
+    let next = b
+    for (const a of list) {
+      const isOver = a.status === 'completed' || a.status === 'failed' || a.status === 'killed'
+      const known = next.agents.find(x => x.id === a.id)
+      if (isOver) next = endAgent(next, a.id, statusOf(a.status), now)
+      else if (!known && a.status === 'running') next = startAgent(next, { id: a.id, name: a.description || a.type, runId: '', at: Math.min(a.startTime || now, now), lastAt: now, isHeard: false })
+      if (a.cost) next = setCost(next, a.id, a.cost.usd, a.cost.hasUnknownPrice ?? false)
+    }
+    return next
+  })
+}
+
+let timers: { cancel: () => void }[] = []
+let appId = ''
+let appDueAt = 0
+let publishedAt = 0
+let publishedText = ''
+let isPolling = false
+let seen: Seen | null = null
+let seenChats: OtherChat[] | null = null
+let isLooking = false
+let isPricing = false
+let priced = new Map<string, 'live' | 'over'>()
+/** What is being stopped right now, so that a second press does nothing. */
+const stopping = new Set<string>()
+/** The chat's own turn under way: what an agent it waits for is stopped with. */
+let turnId = ''
+/** The parts that run by themselves and failed: still ones are drawn in their place. */
+const failed = new Set<string>()
+
+/** Told by the system, so it reaches someone in another window, and on this chat for someone here. */
+const tell = async ($: $, news: News): Promise<void> => {
+  $.ui.toast(`${news.title}. ${news.text}`, { timeoutMs: 8000 })
+  await $.ui.notify(news.text, { title: news.title, key: news.kind })
+}
+
+/** Looks for what changed in the last second. */
+const look = async ($: $): Promise<void> => {
+  if (isLooking) return
+  isLooking = true
+  try {
+    const now = await $.clock.now()
+    const found = newsOf(seen, await read($, board), now)
+    seen = found.seen
+    if (found.took.length > 0) await quietly(() => learn($, found.took))
+    if (found.news.length > 0 && (await read($, view)).hasAlerts) for (const news of found.news) await quietly(() => tell($, news))
+  } finally {
+    isLooking = false
+  }
+}
+
+const askApp = async ($: $, tool: string, args: Record<string, unknown>) => {
+  try {
+    return parseApp(await $.mcp.call(APP_SERVER, tool, args))
+  } catch {
+    return null
+  }
+}
+
+// Each chat writes its own short summary to the mod's store; the desktop app
+// says which chats there are and how they stand. The two are joined by id.
+const shareAndRead = async ($: $): Promise<void> => {
+  const now = await $.clock.now()
+  if (!appId) appId = (await askApp($, 'get_session', { session_id: 'self' }))?.[0]?.id ?? ''
+  if (appId) {
+    const shot = snapshotOf(await read($, board), appId, now)
+    const text = JSON.stringify({ ...shot, at: 0 })
+    const isBusy = shot.runs.length > 0 || shot.agents > 0
+    if (text !== publishedText || (isBusy && now - publishedAt > MINUTE)) {
+      await $.store.set(`chat:${appId}`, shot)
+      publishedText = text
+      publishedAt = now
+    }
+  }
+  if (now < appDueAt) return
+  appDueAt = now + APP_MS
+  const rows = await askApp($, 'list_sessions', { limit: 40 })
+  if (rows === null) return
+  if (!(await read($, hasApp))) await update($, hasApp, () => true)
+  const shots: Snapshot[] = []
+  for (const key of (await $.store.keys()).filter(k => k.startsWith('chat:'))) {
+    const shot = await $.store.get(key)
+    if (!isSnapshot(shot) || now - shot.at > 24 * 60 * MINUTE) await $.store.delete(key)
+    else shots.push(shot)
+  }
+  const next = joinOthers(rows, shots, appId, now)
+  const { hasAlerts, hasOthers } = await read($, view)
+  if (hasAlerts && hasOthers) for (const line of chatNewsOf(seenChats, next)) $.ui.toast(line, { timeoutMs: 8000 })
+  seenChats = next
+  const old = await read($, others)
+  if (JSON.stringify(old) !== JSON.stringify(next)) await update($, others, () => next)
+}
+
+const poll = async ($: $): Promise<void> => {
+  if (isPolling) return
+  isPolling = true
+  try {
+    const home = await homeOf($)
+    const running = (await read($, board)).runs.filter(r => r.status === 'running')
+    if (home) for (const run of running) await quietly(() => refreshRun($, home, run.id))
+    await quietly(() => refreshAgents($))
+    await quietly(() => recallView($))
+    await quietly(() => recallPace($))
+    await quietly(() => shareAndRead($))
+    await quietly(() => readDetail($))
+    await quietly(async () => {
+      const { usd = 0, hasUnknownPrice = false } = (await $.session.usage()).cost ?? {}
+      // Drawn again only when what is said changes.
+      if (dollarsOf(usd) !== dollarsOf(await read($, chatUsd))) await update($, chatUsd, () => usd)
+      if (hasUnknownPrice !== (await read($, isUsdPart))) await update($, isUsdPart, () => hasUnknownPrice)
+    })
+    if (home) void quietly(() => priceFound($, home))
+  } finally {
+    isPolling = false
+  }
+}
+
+/** What a finished call started or stopped in the background. */
+const noteResult = async ($: $, tool: string, input: unknown, raw: unknown): Promise<void> => {
+  const result = (raw ?? {}) as Record<string, unknown>
+  const given = input as Record<string, unknown>
+  if (tool === 'Workflow' && str(result.runId)) {
+    const id = str(result.runId)
+    const script = str(given.script) || (str(result.scriptPath) ? await readText($, str(result.scriptPath)) : '')
+    const meta = parseScript(script)
+    await change($, (b, now) => {
+      const known = b.runs.find(r => r.id === id)
+      return upsertRun(b, {
+        id, taskId: str(result.taskId), name: str(result.workflowName) || meta.name || 'Workflow', summary: meta.summary || str(result.summary),
+        phases: meta.phases, dir: str(result.transcriptDir), status: 'running', endedAt: null, why: '',
+        startedAt: known?.status === 'running' && known.startedAt ? known.startedAt : now,
+      })
+    })
+  } else if ((tool === 'Bash' || tool === 'PowerShell') && str(result.backgroundTaskId)) {
+    await change($, (b, now) => startTask(b, str(result.backgroundTaskId), noteOf(input), now))
+  } else if (tool === 'Monitor' && str(result.taskId)) {
+    await change($, (b, now) => startTask(b, str(result.taskId), noteOf(input), now))
+  } else if ((tool === 'Agent' || tool === 'Task') && result.status === 'async_launched' && str(result.agentId)) {
+    await change($, b => sentBehind(b, str(result.agentId)))
+  } else if (tool === 'TaskStop') {
+    const id = str(given.task_id) || str(given.shell_id)
+    if (id && raw !== undefined) await change($, (b, now) => endById(b, id, 'stopped', now))
+  }
+}
+
+const setView = async ($: $, part: Partial<View>): Promise<void> => {
+  // Kept first: the next poll reads it back and must not undo this.
+  for (const key of KEPT) if (part[key] !== undefined) await $.store.set(key, part[key])
+  await update($, view, v => ({ ...v, ...part }))
+}
+
+/** Turned on, alerts show themselves once, so the person sees whether they arrive. */
+const setAlerts = async ($: $, isOn: boolean): Promise<void> => {
+  await setView($, { hasAlerts: isOn })
+  if (!isOn) return
+  const sent = await $.ui.notify('You will hear when an agent may be stuck and when a workflow ends.', { title: 'Alerts are on', key: 'alerts' })
+  $.ui.toast(sent.isSent ? 'Alerts are on.' : `Alerts are on, inside this chat only: no system notifications here (${sent.reason}).`)
+}
+
+/** Stops it as the model's own TaskStop would. Only ever run by the person's press on "Yes, stop it". */
+const stop = async ($: $, asked: Target): Promise<void> => {
+  if (stopping.has(asked.id)) return
+  stopping.add(asked.id)
+  try {
+    await update($, view, v => ({ ...v, askStop: '' }))
+    await stopNow($, asked)
+  } finally {
+    stopping.delete(asked.id)
+  }
+}
+const isRunning = (b: Board, id: string): boolean => [...b.runs, ...b.agents, ...b.tasks].some(x => x.id === id && x.status === 'running')
+const stopNow = async ($: $, asked: Target): Promise<void> => {
+  const known = await read($, board)
+  // Over since the question was asked: its row says how it ended.
+  if (asked.kind !== 'chat' && !isRunning(known, asked.id)) return
+  // Sent to the background since: the chat's reply no longer has to end with it.
+  const isBehind = asked.kind === 'turn' && !known.agents.some(a => a.id === asked.id && a.isInline)
+  const target: Target = isBehind ? { ...asked, kind: 'agent' } : asked
+  let why = ''
+  let isOver = false
+  try {
+    // Read as the person's own words, so it holds no text a model wrote: the kind and the id alone.
+    const consent = `The user pressed "Yes, stop it" for ${target.kind} ${target.taskId} in the Timeline panel`
+    if (target.kind === 'turn') {
+      if (!turnId) why = 'Claude is not in the middle of a reply'
+      else await $.turn.abort({ turnId })
+    } else if (target.kind === 'chat') {
+      const ran = (await $.mcp.call(APP_SERVER, 'stop_session', { session_id: target.taskId, session: target.name })) as { isError?: boolean; content?: unknown }
+      const said = plain(textOf(ran.content))
+      // The app says in plain words, not as an error, that it stopped nothing.
+      if (ran.isError || !/^(?:Stopped|Asked) session/i.test(said)) why = said || 'the app did not say that it did'
+      else $.ui.toast(said.startsWith('Asked') ? `Asked Claude to stop in ${target.name}.` : `Stopped Claude’s reply in ${target.name}.`)
+      appDueAt = 0
+      void quietly(() => poll($))
+    } else {
+      const ran = await $.tool.call({ tool: 'TaskStop', task_id: target.taskId, consent })
+      why = ran.deny !== undefined ? ran.deny || 'it was refused' : ran.isError ? ran.text || 'the app could not stop it' : ''
+      isOver = /No task found|not running|already (?:ended|finished|completed)/i.test(why)
+    }
+  } catch (err) {
+    why = (err instanceof Error && err.message) || 'the call failed'
+  }
+  if (isOver) {
+    if (target.kind === 'workflow') {
+      // Its own record says how it ended, where there is one.
+      const home = await homeOf($)
+      if (home) await refreshRun($, home, target.id)
+    }
+    if (!isRunning(await read($, board), target.id)) return
+    $.ui.toast(`${target.name} had already ended.`)
+    await change($, (b, now) => (target.kind === 'workflow' ? endById(b, target.id, 'stopped', now, UNSAID) : endById(b, target.id, 'done', now)))
+  } else if (why) $.ui.toast(`Could not stop ${target.name}: ${brief(why)}`, { timeoutMs: 8000 })
+  else if (target.kind !== 'chat') await change($, (b, now) => endById(b, target.id, 'stopped', now, target.kind === 'agent' ? 'You stopped it.' : ''))
+}
+
+const actionsOf = ($: $): Actions => ({
+  openPane: () => quietly(() => $.ui.open({ id: PANE, title: TITLE })),
+  set: (part: Partial<View>) => quietly(() => setView($, part)),
+  setAlerts: (isOn: boolean) => quietly(() => setAlerts($, isOn)),
+  stop: (target: Target) => quietly(() => stop($, target)),
+  showAgent: (id: string) =>
+    quietly(async () => {
+      await setView($, { openAgent: id })
+      await readDetail($)
+    }),
+  goTo: (chat: OtherChat) =>
+    quietly(async () => {
+      const { platform } = await $.session.info()
+      const opener = platform === 'windows' || platform === 'wsl' ? 'explorer.exe' : platform === 'macos' ? 'open' : 'xdg-open'
+      let isOpened = false
+      try {
+        const { exitCode } = await $.process.run([opener, chat.link], { timeoutMs: 10_000 })
+        // explorer.exe answers 1 even when it opened the link.
+        isOpened = exitCode === 0 || opener === 'explorer.exe'
+      } catch {
+        // No such program here.
+      }
+      if (!isOpened) $.ui.toast('Could not open that chat from here.')
+    }),
+})
+
+/** A question about something that has ended is withdrawn, so it does not come back should that run again. */
+const forgetStop = async ($: $): Promise<void> => {
+  const { askStop } = await read($, view)
+  if (askStop === '' || isRunning(await read($, board), askStop)) return
+  if ((await read($, others)).some(c => `chat:${c.id}` === askStop && c.state === 'working' && c.isRunning !== false)) return
+  await update($, view, v => (v.askStop === askStop ? { ...v, askStop: '' } : v))
+}
+
+/** The view as last set, in this chat or another. */
+const recallView = async ($: $): Promise<void> => {
+  for (const key of KEPT) {
+    const kept = await $.store.get(key)
+    if (typeof kept === 'boolean') await update($, view, v => (v[key] === kept ? v : { ...v, [key]: kept }))
+  }
+}
+
+const sceneOf = async ($: $, columns: number, surface: string): Promise<Scene> => {
+  const [b, chats, v, d, usual, usd, isPart, isTold, now] = await Promise.all([
+    read($, board), read($, others), read($, view), read($, detail), read($, pace), read($, chatUsd), read($, isUsdPart), read($, hasApp), $.clock.now(), read($, tick),
+  ])
+  return { board: b, others: v.hasOthers ? chats : [], view: v, detail: d, pace: usual, chatUsd: usd, isUsdPart: isPart, hasApp: isTold, now, columns, surface, isTerminal: surface === 'terminal' }
+}
+/** A terminal has a name for `Svg` too, but draws nothing for it. */
+const uiOf = (els: Ui, surface: string): Ui => ({
+  Box: els.Box, Text: els.Text, Button: els.Button, Svg: surface === 'terminal' ? undefined : els.Svg,
+  // The other surfaces have the name too, but draw nothing for it.
+  Client: failed.has('clock') || (surface !== 'desktop' && surface !== 'terminal') ? undefined : els.Client,
+  canMove: !failed.has('frames'),
+})
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await quietly(async () => {
+      await $.command.register({ name: 'timeline', description: 'Show the timeline of workflows, agents, tasks and other chats' })
+    })
+    await quietly(() => recallView($))
+    await quietly(() => recallPace($))
+    await quietly(async () => {
+      const home = await homeOf($)
+      if (home) await adoptRuns($, home)
+    })
+    seen = null
+    seenChats = null
+    priced = new Map()
+    for (const timer of timers) timer.cancel()
+    timers = [
+      $.clock.every(POLL_MS, () => quietly(() => poll($))),
+      $.clock.every(1000, () =>
+        quietly(async () => {
+          await quietly(() => look($))
+          await quietly(() => forgetStop($))
+          const now = await $.clock.now()
+          const due = isLiveBoard(await read($, board)) ? TICK_MS : 2 * TICK_MS
+          if (now - (await read($, tick)) >= due) await update($, tick, () => now)
+        }),
+      ),
+    ]
+    void quietly(() => poll($))
+    return started
+  }).catch(($, e, next) => next(e))
+
+  on('command.run', { command: 'timeline' }, async $ => {
+    await $.ui.open({ id: PANE, title: TITLE })
+    return { text: 'Timeline opened.' }
+  })
+
+  // ---- What is heard live
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) turnId = e.turnId
+    await change($, (b, now) =>
+      e.agentId === undefined ? { ...b, main: { ...EMPTY_MAIN, isWorking: true, startedAt: now, lastAt: now } } : heard(b, e.agentId, now, true),
+    )
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.step', async function* ($, e, next) {
+    await change($, (b, now) => stepStarted(b, e.agentId, now))
+    const stream = next(e)
+    let count = 0
+    let toldAt = await $.clock.now()
+    let tokens = 0
+    let usd: number | undefined = 0
+    try {
+      for await (const chunk of stream) {
+        // Words still arriving are a sign of life; noted now and then, not for each piece.
+        if (++count % 25 === 0) {
+          const now = await $.clock.now()
+          if (now - toldAt > 15_000) {
+            toldAt = now
+            await change($, (b, at) => heard(b, e.agentId, at))
+          }
+        }
+        yield chunk
+      }
+      const result = await stream.result
+      const u = result.usage
+      if (u) {
+        tokens = (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)
+        usd = costOf(u, u.model)
+      }
+      return result
+    } finally {
+      await change($, (b, now) => stepEnded(b, e.agentId, now, tokens, usd))
+    }
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) turnId = ''
+    await change($, (b, now) =>
+      e.agentId === undefined
+        ? { ...b, main: EMPTY_MAIN }
+        : endAgent(b, e.agentId, e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'failed', now, e.reason === 'refusal' ? (e.refusal.explanation ?? '') : ''),
+    )
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.state', async ($, e, next) => {
+    await change($, b => ({ ...b, main: { ...b.main, waitingFor: e.status === 'waiting' ? (e.waitingFor ?? 'input needed') : '' } }))
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('agent.spawn', async ($, e, next) => {
+    const started = await next(e)
+    const id = started.agentId
+    if (id) {
+      await change($, (b, now) =>
+        startAgent(b, { id, name: e.description || e.name || e.subagentType, runId: e.workflow?.runId ?? '', at: now, isHeard: true, isInline: !e.background && !e.parentAgentId && !e.workflow }),
+      )
+    }
+    return started
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', async ($, e, next) => {
+    const id = e.tool_use_id
+    const tool = String(e.tool)
+    await change($, (b, now) => toolStarted(b, e.agentId, { id, tool, note: noteOf(e), at: now }))
+    let result: unknown
+    try {
+      const ran = await next(e)
+      // A call that failed has a result too: what went wrong.
+      result = 'result' in ran && !ran.isError ? ran.result : undefined
+      return ran
+    } finally {
+      await change($, (b, now) => toolEnded(b, e.agentId, id, now))
+      await quietly(() => noteResult($, tool, e, result))
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('session.append', async ($, e, next) => {
+    // Only the engine's own deliveries announce an ending, not a person quoting one.
+    if (e.door === 'prompt' || e.door === 'attachment' || e.door === 'delivery') {
+      const kind = e.origin.kind
+      const endings = kind === 'composer' || kind === 'bridge' ? [] : endingsOf(textOf(e.message.content))
+      if (endings.length) await change($, (b, now) => endings.reduce((x, end) => endById(x, end.id, end.status, now, end.why), b))
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Both carry the engine's own list of what runs in the background.
+  on('classic.Stop', async ($, e, next) => {
+    await quietly(() => noteBacked($, e.background_tasks))
+    return next(e)
+  }).catch(($, e, next) => next(e))
+  on('classic.SubagentStop', async ($, e, next) => {
+    await quietly(() => noteBacked($, e.background_tasks))
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // ---- Drawing
+
+  on('ui.fault', ($, e, next) => {
+    failed.add(e.module.includes('frames') ? 'frames' : 'clock')
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    return Band(uiOf($.ui.resolve(e), e.surface), await sceneOf($, e.props.bodyColumns, e.surface), actionsOf($))
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const scene = await sceneOf($, e.props.bodyColumns, e.surface)
+    const ui = uiOf($.ui.resolve(e), e.surface)
+    // Clicks may not reach the small form, so it is the band without buttons.
+    return e.surface !== 'terminal' && e.props.placement === 'widget' ? Band(ui, scene, null) : Pane(ui, scene, actionsOf($))
+  })
+}

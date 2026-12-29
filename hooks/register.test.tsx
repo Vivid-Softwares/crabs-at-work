@@ -1,0 +1,669 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const T = 1_798_490_000_000
+const MIN = 60_000
+const scroll = { offset: 0, bodyRows: 40 }
+const BAND = { plugin: 'agent-timeline', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll, view: {} } } as const
+const PANE = { plugin: 'agent-timeline', component: 'Pane', requestId: 'agent-timeline', props: { title: 'Timeline', isFocused: false, bodyColumns: 60, placement: 'dock', scroll, view: {} } } as const
+const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+const HOME = 'C:/u/.claude/projects/p/s1'
+const RUN = `${HOME}/subagents/workflows/wf_1`
+
+/** The engine hands a Windows path on with its own separators. */
+const slashed = (path: string) => path.replace(/\\/g, '/')
+
+/** Stands for the engine and the disk beneath the mod. */
+const engine = (on: any, files: Record<string, { text?: string; at: number }> = {}, opened: string[] = [], kept: Record<string, unknown> = {}, app: Record<string, (e: any) => string> = {}) => {
+  const clock = mock.clock(on, { now: T })
+  // The mod's own store, in the open: what one chat keeps, every other reads.
+  on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
+  on('store.keys', () => ({ value: Object.keys(kept) }))
+  on('store.set', (_: any, e: any) => { kept[e.key] = e.value; return { value: undefined } })
+  on('command.register', () => ({ value: { command: 'timeline' } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.info', () => ({ value: { transcriptPath: 'C:\\u\\.claude\\projects\\p\\s1.jsonl', platform: kept.platform ?? 'windows' } }))
+  on('agent.list', () => ({ value: kept.agents ?? [] }))
+  on('session.usage', () => ({ value: { cost: { usd: 12.4 } } }))
+  on('fs.stat', (_: any, e: any) => { const f = files[slashed(e.path)]; if (f?.text === undefined) throw new Error('ENOENT'); return { value: { kind: 'file', size: f.text.length, mtimeMs: f.at, isLink: false } } })
+  on('fs.read', (_: any, e: any) => { const f = files[slashed(e.path)]; if (f?.text === undefined) throw new Error('ENOENT'); return { value: f.text } })
+  on('fs.list', (_: any, e: any) => {
+    const names = new Map<string, any>()
+    const dir = slashed(e.path)
+    for (const [path, f] of Object.entries(files)) {
+      if (!path.startsWith(`${dir}/`)) continue
+      const [name, ...rest] = path.slice(dir.length + 1).split('/')
+      names.set(name!, { name, kind: rest.length ? 'directory' : 'file', size: 1, mtimeMs: rest.length ? 0 : f.at, isLink: false })
+    }
+    return { value: [...names.values()] }
+  })
+  on('mcp.call', (_: any, e: any) => ({ value: { content: [{ type: 'text', text: app[e.tool] ? app[e.tool]!(e) : JSON.stringify(
+    e.tool === 'get_session' ? { sessionId: 'local_me', title: 'Me' } : [{ sessionId: 'local_b', title: 'Billing chat', state: 'needs_input', link: 'claude://claude.ai/epitaxy/local_b' }]) }] } }))
+  on('ui.open', (_: any, e: any) => { opened.push(e.id); return { value: { isPlaced: true } } })
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  return clock
+}
+/** Everything a surface says: its words, its buttons, and what each picture is described as. */
+const said = async (ui: any): Promise<string> => {
+  const [words, buttons, pictures, moving] = await Promise.all(['Text', 'Button', 'Svg', 'Client'].map(type => ui.findAll({ type })))
+  return [...words, ...buttons].map((x: any) => x.text).concat(pictures.map((x: any) => x.props.alt), moving.map((x: any) => x.props.props.alt ?? '')).join('\n')
+}
+const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+test('with nothing running the band is still there, on every surface', async ($, on) => {
+  engine(on)
+  await start($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect((await ui.find({ type: 'Text', text: /Nothing running/ }))?.text).toBe('Nothing running')
+    await ui.unmount()
+  }
+})
+
+test('a workflow already going when the mod loads is found and drawn', async ($, on) => {
+  const row = (x: object) => JSON.stringify(x)
+  const clock = engine(on, {
+    [`${HOME}/workflows/scripts/check-wf_1.js`]: { at: T, text: `export const meta = { name: 'check-starts', description: 'd', phases: [{ title: 'Find' }, { title: 'Verify' }] }` },
+    [`${RUN}/journal.jsonl`]: { at: T - MIN, text: [row({ type: 'started', key: 'a', agentId: 'a1', label: 'find:web', phase: 'Find' }), row({ type: 'result', key: 'a', agentId: 'a1' }), row({ type: 'started', key: 'b', agentId: 'a2', label: 'verify:web', phase: 'Verify' })].join('\n') },
+    [`${RUN}/agent-a1.meta.json`]: { at: T - 30 * MIN }, [`${RUN}/agent-a1.jsonl`]: { at: T - 20 * MIN },
+    [`${RUN}/agent-a2.meta.json`]: { at: T - 20 * MIN }, [`${RUN}/agent-a2.jsonl`]: { at: T - 14 * MIN },
+    [`${RUN}/agent-a2.prefix.json`]: { at: T - 14 * MIN },
+  })
+  await start($)
+  await clock.advance(11_000)
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+    for (const text of [/check-starts/, /1 may be stuck/, /1 chat needs you/, /Timeline/]) expect(await said(band)).toMatch(text)
+    await band.unmount()
+    const pane = await $.ui.mount({ ...PANE, surface })
+    for (const text of [/check-starts/, /May be stuck\n1 agent/, /Find\n1\/1/, /Verify\n0\/1/, /find:web/, /10:00/, /may be stuck: silent for 14m/, /Finished · 1/, /Billing chat/, /~\$12 at API prices/]) expect(await said(pane)).toMatch(text)
+    await pane.unmount()
+  }
+})
+
+test('other chats can be hidden, and stay hidden in every chat', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const clock = engine(on, {}, [], kept)
+  await start($)
+  await clock.advance(11_000)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const band = await $.ui.mount({ ...BAND, surface })
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await said(band)).toMatch(/1 chat needs you/)
+    expect(await said(pane)).toMatch(/Billing chat/)
+    await pane.press({ key: 'others' })
+    expect(kept.hasOthers).toBe(false)
+    expect(await said(band)).not.toMatch(/needs you/)
+    expect(await said(pane)).not.toMatch(/Billing chat/)
+    // The next poll must not bring them back.
+    await clock.advance(31_000)
+    expect(await said(band)).not.toMatch(/needs you/)
+    await pane.press({ key: 'others' })
+    expect(await said(band)).toMatch(/1 chat needs you/)
+    await band.unmount()
+    await pane.unmount()
+  }
+  // Hidden from another chat: this one follows at its next poll.
+  kept.hasOthers = false
+  await clock.advance(11_000)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await said(band)).not.toMatch(/needs you/)
+  await band.unmount()
+})
+
+test('a run heard live: launched, its agent seen, then ended by the notification', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: { status: 'async_launched', taskId: 'w1', runId: 'wf_9', workflowName: 'build-it' } }))
+  on('agent.spawn', () => ({ model: 'm', agentId: 'a9' }))
+  mock.session(on)
+  await start($)
+  await $.tool.call({ tool: 'Workflow', script: `export const meta = { name: 'build-it', description: '', phases: [{ title: 'Build' }] }` } as any)
+  await $.agent.spawn({ prompt: 'p', description: 'engine', subagentType: 'workflow-subagent', workflow: { runId: 'wf_9', agentIndex: 1 } } as any)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await said(ui)).toMatch(/build-it/)
+  expect(await said(ui)).toMatch(/Agents 0\/1/)
+  await $.session.append({ door: 'delivery', origin: { kind: 'task-notification' }, uuid: 'u', message: { type: 'user', role: 'user', content: '<task-notification><task-id>w1</task-id><status>completed</status></task-notification>' } } as any)
+  expect(await ui.find({ type: 'Text', text: /Nothing running/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Timeline opens the pane', async ($, on) => {
+  const opened: string[] = []
+  const clock = engine(on, {}, opened)
+  await start($)
+  await clock.advance(11_000)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'open' })
+  expect(opened).toEqual(['agent-timeline'])
+  await ui.unmount()
+})
+
+test('pressing another chat opens it, from the band and from the pane', async ($, on) => {
+  const ran: string[][] = []
+  const clock = engine(on)
+  on('process.run', (_: any, e: any) => { ran.push([...e.argv]); return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } })
+  await start($)
+  await clock.advance(11_000)
+  for (const surface of ['terminal', 'desktop'] as const)
+    for (const [site, key] of [[BAND, 'asking'], [PANE, 'chat-local_b']] as const) {
+      const ui = await $.ui.mount({ ...site, surface })
+      await ui.press({ key })
+      await ui.unmount()
+    }
+  expect(ran).toEqual(Array(4).fill(['explorer.exe', 'claude://claude.ai/epitaxy/local_b']))
+})
+
+test('on Linux a chat opens with the system’s own opener, and a failure is said', async ($, on) => {
+  const ran: string[][] = []
+  const toasts: string[] = []
+  const clock = engine(on, {}, [], { platform: 'linux' })
+  on('process.run', (_: any, e: any) => { ran.push([...e.argv]); return { value: { exitCode: 3, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } })
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  await start($)
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'chat-local_b' })
+  expect(ran).toEqual([['xdg-open', 'claude://claude.ai/epitaxy/local_b']])
+  expect(toasts).toEqual(['Could not open that chat from here.'])
+  await pane.unmount()
+})
+
+/** A workflow under way in a chat with alerts heard and stops counted. */
+const working = async ($: any, on: any, x: { stopped?: any; kept?: Record<string, unknown>; chatSaid?: string; chats?: object[]; usage?: any } = {}) => {
+  const told: string[] = []
+  const toasts: string[] = []
+  const stops: any[] = []
+  const aborted: string[] = []
+  const asked: any[] = []
+  const clock = engine(on, {}, [], x.kept ?? {}, {
+    stop_session: e => { asked.push(e.args); return x.chatSaid ?? '' },
+    ...(x.chats ? { list_sessions: () => JSON.stringify(x.chats) } : {}),
+  })
+  on('ui.notify', (_: any, e: any) => { told.push(`${e.title} | ${e.text}`); return { value: { isSent: true, channel: 'client' } } })
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  on('tool.call', (_: any, e: any) => {
+    if (e.tool === 'Bash') return { result: { stdout: '', backgroundTaskId: 'b1' } }
+    if (e.tool === 'Agent') return { result: { status: 'async_launched', agentId: `id-${e.description}` } }
+    if (e.tool !== 'TaskStop') return { result: { status: 'async_launched', taskId: 'w1', runId: 'wf_9', workflowName: 'build-it' } }
+    stops.push(e)
+    if (typeof x.stopped === 'function') return x.stopped(e)
+    return x.stopped ?? { result: { message: 'ok', task_id: e.task_id, task_type: 'workflow' } }
+  })
+  on('agent.spawn', (_: any, e: any) => ({ model: 'm', agentId: `id-${e.description}` }))
+  on('turn.abort', (_: any, e: any) => { aborted.push(e.turnId); return { value: undefined } })
+  mock.session(on)
+  await start($)
+  await $.tool.call({ tool: 'Workflow', script: `export const meta = { name: 'build-it', description: '', phases: [{ title: 'Build' }] }` } as any)
+  await $.agent.spawn({ prompt: 'p', description: 'engine', subagentType: 'workflow-subagent', workflow: { runId: 'wf_9', agentIndex: 1 } } as any)
+  await clock.advance(2000)
+  return { clock, told, toasts, stops, aborted, asked }
+}
+const ending = { door: 'delivery', origin: { kind: 'task-notification' }, uuid: 'u', message: { type: 'user', role: 'user', content: '<task-notification><task-id>w1</task-id><status>completed</status></task-notification>' } }
+
+test('a silent agent and a finished workflow are told, once each', async ($, on) => {
+  const { clock, told, toasts } = await working($, on)
+  expect(told).toEqual([])
+  for (let i = 0; i < 20; i++) await clock.advance(30_000)
+  expect(told).toEqual([expect.stringMatching(/^engine may be stuck \| No sign of life for 8m, in build-it\.$/)])
+  await $.session.append(ending as any)
+  await clock.advance(2000)
+  expect(told.length).toBe(2)
+  expect(told[1]).toMatch(/^build-it finished \| 1 agent, 10:0\d\.$/)
+  expect(toasts.length).toBe(2)
+})
+
+test('alerts turned off stay silent, and turned on show themselves', async ($, on) => {
+  const { clock, told } = await working($, on, { kept: { hasAlerts: false } })
+  await $.session.append(ending as any)
+  await clock.advance(2000)
+  expect(told).toEqual([])
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await pane.find({ key: 'alerts' }))?.text).toBe('Alerts off')
+  await pane.press({ key: 'alerts' })
+  expect((await pane.find({ key: 'alerts' }))?.text).toBe('Alerts on')
+  expect(told).toEqual([expect.stringMatching(/^Alerts are on \|/)])
+  await pane.unmount()
+})
+
+for (const surface of ['terminal', 'desktop'] as const)
+  test(`stopping a workflow asks first, on ${surface}`, async ($, on) => {
+    const { stops, told, clock } = await working($, on)
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: 'stop-wf_9' })
+    expect(stops).toEqual([])
+    expect(await said(pane)).toMatch(/Stop the whole workflow\? 1 agent will end now\./)
+    await pane.press({ key: 'no-wf_9' })
+    expect(stops).toEqual([])
+    expect(await said(pane)).not.toMatch(/Stop the whole workflow/)
+    await pane.press({ key: 'stop-wf_9' })
+    await pane.press({ key: 'yes-wf_9' })
+    expect(stops.map(e => e.task_id)).toEqual(['w1'])
+    expect(await pane.find({ key: 'stop-wf_9' })).toBe(undefined)
+    expect(await said(pane)).toMatch(/■/)
+    await clock.advance(2000)
+    // The person did it, so there is nothing to tell them.
+    expect(told).toEqual([])
+    await pane.unmount()
+  })
+
+test('a stop that is refused says why and changes nothing', async ($, on) => {
+  const { toasts } = await working($, on, { stopped: { deny: 'not allowed here' } })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'stop-wf_9' })
+  await pane.press({ key: 'yes-wf_9' })
+  expect(toasts).toEqual(['Could not stop build-it: not allowed here'])
+  expect(await pane.find({ key: 'stop-wf_9' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('everything that runs has its own Stop, and each is stopped in its own way', async ($, on) => {
+  const { stops, aborted, asked, clock } = await working($, on)
+  await $.turn.start({ turnId: 't1', text: '' } as any)
+  await $.agent.spawn({ prompt: 'p', description: 'behind', subagentType: 'x', background: true } as any)
+  await $.agent.spawn({ prompt: 'p', description: 'inline', subagentType: 'x', background: false } as any)
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', description: 'Dev server', run_in_background: true } as any)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const id of ['wf_9', 'id-engine', 'id-behind', 'id-inline', 'b1']) expect(await pane.find({ key: `stop-${id}` })).toBeDefined()
+  for (const id of ['id-behind', 'b1', 'id-engine']) {
+    await pane.press({ key: `stop-${id}` })
+    await pane.press({ key: `yes-${id}` })
+    expect(stops[stops.length - 1].task_id).toBe(id)
+    expect(await pane.find({ key: `stop-${id}` })).toBe(undefined)
+  }
+  // One the chat waits for ends with the chat's own reply.
+  await pane.press({ key: 'stop-id-inline' })
+  expect(await said(pane)).toMatch(/stops Claude’s reply too/)
+  await pane.press({ key: 'yes-id-inline' })
+  expect(aborted).toEqual(['t1'])
+  expect(stops.length).toBe(3)
+  expect(asked).toEqual([])
+  await clock.advance(1000)
+  await pane.unmount()
+})
+
+test('a run found on disk gets the task id it can be stopped by from the chat file', async ($, on) => {
+  const row = JSON.stringify({ type: 'user', timestamp: new Date(T - 20 * MIN).toISOString(), toolUseResult: { status: 'async_launched', taskId: 'w7', runId: 'wf_1', workflowName: 'check' } })
+  const stops: any[] = []
+  const clock = engine(on, {
+    'C:/u/.claude/projects/p/s1.jsonl': { at: T, text: row },
+    [`${RUN}/journal.jsonl`]: { at: T, text: JSON.stringify({ type: 'started', key: 'a', agentId: 'a1', label: 'find', phase: 'Find' }) },
+    [`${RUN}/agent-a1.meta.json`]: { at: T - 5 * MIN }, [`${RUN}/agent-a1.jsonl`]: { at: T, text: '' },
+  })
+  on('tool.call', (_: any, e: any) => { stops.push(e); return { result: { message: 'ok' } } })
+  await start($)
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'stop-wf_1' })
+  await pane.press({ key: 'yes-wf_1' })
+  expect(stops.map(e => e.task_id)).toEqual(['w7'])
+  await pane.unmount()
+})
+
+test('pressing an agent shows its last steps, pressing again puts them away', async ($, on) => {
+  const at = (s: number) => new Date(T - 60_000 + s * 1000).toISOString()
+  const text = [
+    { type: 'assistant', timestamp: at(0), message: { id: 'm', model: 'claude-opus-5-6', usage: { input_tokens: 100_000, output_tokens: 20_000 }, stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }] } },
+    { type: 'user', timestamp: at(12), message: { content: [{ type: 'tool_result', tool_use_id: 'c1', is_error: true, content: '2 failed' }] } },
+  ].map(x => JSON.stringify(x)).join('\n') + '\n'
+  const clock = engine(on, {
+    [`${RUN}/journal.jsonl`]: { at: T, text: JSON.stringify({ type: 'started', key: 'a', agentId: 'a1', label: 'find', phase: 'Find' }) },
+    [`${RUN}/agent-a1.meta.json`]: { at: T - 5 * MIN, text: '{}' }, [`${RUN}/agent-a1.jsonl`]: { at: T, text },
+  })
+  await start($)
+  await clock.advance(11_000)
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: 'agent-a1' })
+    for (const words of [/Run the tests/, /2 failed/, /12s/, /~\$\d/]) expect(await said(pane)).toMatch(words)
+    await pane.press({ key: 'agent-a1' })
+    expect(await said(pane)).not.toMatch(/Run the tests/)
+    await pane.unmount()
+  }
+})
+
+test('nothing drawn changes from one second to the next, so scrolling stays smooth', async ($, on) => {
+  const { clock } = await working($, on)
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', description: 'Dev server', run_in_background: true } as any)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pictures = async () => {
+    const still = (await Promise.all([band, pane].map(x => x.findAll({ type: 'Svg' })))).flat().map((x: any) => [x.props.source, x.props.alt])
+    const moving = (await Promise.all([band, pane].map(x => x.findAll({ type: 'Client' })))).flat().map((x: any) => x.props.props).filter((p: any) => p.drawing)
+    return still.concat(moving.map((p: any) => [JSON.stringify(p.drawing), p.alt]))
+  }
+  let changes = 0
+  let before = await pictures()
+  expect(before.length).toBeGreaterThan(3)
+  for (const [source, alt] of before) expect(`${source}${alt}`).not.toMatch(/animation|@keyframes|<animate|\d:\d\d/)
+  for (let s = 0; s < 60; s++) {
+    await clock.advance(1000)
+    // Hard at work all the while.
+    if (s % 5 === 0) await $.tool.call({ tool: 'Read', file_path: '/a.ts', tool_use_id: `r${s}`, agentId: 'id-engine' } as any)
+    const now = await pictures()
+    if (JSON.stringify(now) !== JSON.stringify(before)) changes++
+    before = now
+  }
+  // A few times a minute, where it used to be sixty.
+  expect(changes).toBeLessThanOrEqual(4)
+  await band.unmount()
+  await pane.unmount()
+})
+
+test('what is at work moves by showing one still frame after another, and rests when less motion is asked for', async ($, on) => {
+  await working($, on)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const [key, ms] of [['moves-id-engine', 250], ['moves-track-id-engine', 500]] as const) {
+    const shown = async () => {
+      const boxes = (await pane.findAll({ type: 'Box', in: key } as any)).filter((x: any) => x.props.display) as any[]
+      expect(boxes.length).toBe(4)
+      const on = boxes.filter(x => x.props.display === 'flex')
+      expect(on.length).toBe(1)
+      return boxes.indexOf(on[0])
+    }
+    const sources = (await pane.findAll({ type: 'Svg', in: key } as any)).map((x: any) => x.props.source)
+    expect(new Set(sources).size).toBe(4)
+    const first = await shown()
+    await pane.advance(ms)
+    expect(await shown()).toBe((first + 1) % 4)
+    // The frames themselves stay as they are, so nothing is loaded again.
+    expect((await pane.findAll({ type: 'Svg', in: key } as any)).map((x: any) => x.props.source)).toEqual(sources)
+  }
+  await pane.setMotionReduced(true)
+  const before = JSON.stringify(await pane.findAll({ type: 'Box', in: 'moves-id-engine' } as any))
+  await pane.advance(1000)
+  expect(JSON.stringify(await pane.findAll({ type: 'Box', in: 'moves-id-engine' } as any))).toBe(before)
+  await pane.unmount()
+})
+
+const spawn = ($: any, name: string, x: object = {}) => $.agent.spawn({ prompt: 'p', description: name, subagentType: 'x', background: false, ...x } as any)
+
+test('an agent sent to the background is stopped by itself, and Claude’s reply goes on', async ($, on) => {
+  const { stops, aborted } = await working($, on)
+  await $.turn.start({ turnId: 't1', text: '' } as any)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Moved there while it worked.
+  await spawn($, 'moved')
+  await $.tool.call({ tool: 'Agent', prompt: 'p', description: 'moved' } as any)
+  // Woken there after it had ended.
+  await spawn($, 'woken')
+  await $.turn.complete({ turnId: 'x', agentId: 'id-woken', reason: 'answer', answer: '' } as any)
+  await spawn($, 'woken', { background: true })
+  for (const id of ['id-moved', 'id-woken']) {
+    await pane.press({ key: `stop-${id}` })
+    expect(await said(pane)).not.toMatch(/Claude’s reply too/)
+    await pane.press({ key: `yes-${id}` })
+  }
+  expect(stops.map(e => e.task_id)).toEqual(['id-moved', 'id-woken'])
+  expect(aborted).toEqual([])
+  await pane.unmount()
+})
+
+test('a stop by Claude that failed changes nothing', async ($, on) => {
+  await working($, on, { stopped: { result: 'Error: no', text: 'no', isError: true } })
+  await $.tool.call({ tool: 'TaskStop', task_id: 'w1' } as any)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ key: 'stop-wf_9' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('pressing yes twice stops once, and says nothing wrong of it', async ($, on) => {
+  let go = () => {}
+  const held = new Promise<void>(r => { go = r })
+  let n = 0
+  const { stops, toasts } = await working($, on, { stopped: async () => { if (n++ === 0) await held; return { result: { message: 'ok' } } } })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'stop-wf_9' })
+  const first = pane.press({ key: 'yes-wf_9' })
+  await Promise.resolve()
+  await pane.press({ key: 'yes-wf_9' }).catch(() => {})
+  go()
+  await first
+  expect(stops.length).toBe(1)
+  expect(toasts).toEqual([])
+  expect(await said(pane)).toMatch(/■/)
+  await pane.unmount()
+})
+
+const CHAT = { sessionId: 'local_c', title: 'Busy chat', state: 'working', isRunning: true, link: 'claude://claude.ai/epitaxy/local_c' }
+for (const [chatSaid, told] of [['Stopped session "Busy chat".', /^Stopped Claude’s reply in Busy chat\.$/], ['Session "Busy chat" is idle; nothing to stop.', /^Could not stop Busy chat: Session "Busy chat" is idle; nothing to stop\.$/]] as const)
+  test(`stopping another chat says how it went: ${chatSaid}`, async ($, on) => {
+    const { clock, toasts, asked } = await working($, on, { chatSaid, chats: [CHAT, { ...CHAT, sessionId: 'local_d', title: 'Only a server left', isRunning: false }] })
+    await clock.advance(11_000)
+    const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await pane.find({ key: 'stop-chat:local_d' })).toBe(undefined)
+    await pane.press({ key: 'stop-chat:local_c' })
+    await pane.press({ key: 'yes-chat:local_c' })
+    expect(asked.length).toBe(1)
+    expect(toasts).toEqual([expect.stringMatching(told)])
+    await pane.unmount()
+  })
+
+test('a question about something that has ended does not come back', async ($, on) => {
+  const chats = [{ ...CHAT }]
+  const { clock } = await working($, on, { chats })
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'stop-chat:local_c' })
+  expect(await said(pane)).toMatch(/Stop what Claude is doing/)
+  chats[0]!.state = 'unread'
+  await clock.advance(45_000)
+  chats[0]!.state = 'working'
+  await clock.advance(45_000)
+  expect(await pane.find({ key: 'stop-chat:local_c' })).toBeDefined()
+  expect(await said(pane)).not.toMatch(/Stop what Claude is doing/)
+  await pane.unmount()
+})
+
+test('on a crowded pane every Stop button and everything under it is still there', async ($, on) => {
+  await working($, on)
+  await $.turn.start({ turnId: 't1', text: '' } as any)
+  const tools = ['Edit', 'Read', 'Bash', 'WebFetch']
+  for (let i = 0; i < 30; i++) {
+    await spawn($, `Rebuild the account settings page, part ${i}`, { workflow: { runId: 'wf_9', agentIndex: i } })
+    void $.tool.call({ tool: tools[i % 4], file_path: '/src/pages/settings/account.tsx', tool_use_id: `u${i}`, agentId: `id-Rebuild the account settings page, part ${i}` } as any)
+  }
+  for (let i = 0; i < 30; i++) {
+    await spawn($, `Finished ${i}`, { workflow: { runId: 'wf_9', agentIndex: 100 + i } })
+    await $.turn.complete({ turnId: 'x', agentId: `id-Finished ${i}`, reason: 'answer', answer: '' } as any)
+  }
+  for (const surface of SURFACES) for (const bodyColumns of [40, 190]) {
+    const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface })
+    const keys = (await pane.findAll({ type: 'Button' })).map((x: any) => x.key ?? x.props.key)
+    expect(keys.filter((k: string) => k?.startsWith('stop-id-')).length).toBe(31)
+    expect(keys.filter((k: string) => k?.startsWith('agent-id-Finished')).length).toBe(30)
+    expect(keys).toContain('others')
+    expect((await pane.findAll({ type: 'Client' })).filter((x: any) => x.props.module.includes('frames')).length).toBeLessThanOrEqual(26)
+    await pane.unmount()
+  }
+})
+
+for (const surface of SURFACES) test(`several crowded workflows with long names lose no Stop button, no question and no chat: ${surface}`, async ($, on) => {
+  const long = 'Rebuild the account settings page and everything that hangs off it, then verify it end to end'
+  const chats = Array.from({ length: 12 }, (_, i) => ({ ...CHAT, sessionId: `local_x${i}`, title: `${long} ${i}` }))
+  const { clock } = await working($, on, { chats })
+  await $.turn.start({ turnId: 't1', text: '' } as any)
+  for (let r = 0; r < 4; r++) {
+    for (let i = 0; i < 45; i++) if (r === 0 || i < 14) await spawn($, `${long} over ${r}-${i}`, { workflow: { runId: `wf_c${r}`, agentIndex: 100 + i } })
+    for (let i = 0; i < 45; i++) if (r === 0 || i < 14) await $.turn.complete({ turnId: 'x', agentId: `id-${long} over ${r}-${i}`, reason: 'answer', answer: '' } as any)
+    for (let i = 0; i < 16; i++) {
+      await spawn($, `${long} live ${r}-${i}`, { workflow: { runId: `wf_c${r}`, agentIndex: i } })
+      void $.tool.call({ tool: 'Bash', command: 'x', description: long, tool_use_id: `u${r}-${i}`, agentId: `id-${long} live ${r}-${i}` } as any)
+    }
+  }
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface })
+  const asked = `id-${long} live 3-15`
+  await pane.press({ key: `stop-${asked}` })
+  const keys = (await pane.findAll({ type: 'Button' })).map((x: any) => x.key ?? x.props.key)
+  expect(keys.filter((k: string) => k?.startsWith('stop-id-')).length).toBe(65)
+  expect(keys).toContain(`yes-${asked}`)
+  expect(keys.filter((k: string) => k?.startsWith('chat-')).length).toBe(12)
+  // The first group has many finished; the others still show theirs.
+  for (let r = 1; r < 4; r++) expect(keys.filter((k: string) => k?.startsWith(`agent-id-${long} over ${r}-`)).length).toBe(12)
+  expect(keys.filter((k: string) => k?.startsWith(`agent-id-${long} over 0-`)).length).toBe(40)
+  // Every row on show has both its pictures, moving or still.
+  if (surface !== 'terminal') {
+    const pictures = (await pane.findAll({ type: 'Svg' })).length + (await pane.findAll({ type: 'Client' })).filter((x: any) => x.props.module.includes('frames')).length
+    expect(pictures).toBeGreaterThanOrEqual(2 * (65 + 40))
+  }
+  await pane.press({ key: `no-${asked}` })
+  await pane.unmount()
+})
+
+for (const surface of ['vscode', 'mobile'] as const) test(`where nothing can move, what runs still has its pictures and its time: ${surface}`, async ($, on) => {
+  await working($, on)
+  const empty = async (ui: any) => JSON.stringify(await ui.drawn()).split('"flexDirection":"column"},"children":[]}').length - 1
+  const band = await $.ui.mount({ ...BAND, surface })
+  expect(await empty(band)).toBe(0)
+  expect((await band.findAll({ type: 'Svg' })).length).toBe(2)
+  await band.unmount()
+  const pane = await $.ui.mount({ ...PANE, surface })
+  expect(await empty(pane)).toBe(0)
+  const sizes = (await pane.findAll({ type: 'Svg' })).map((x: any) => `${x.props.width}x${x.props.height}`)
+  expect(sizes).toContain('26x24')
+  expect(sizes.filter((x: string) => x === '472x11').length).toBe(2)
+  await pane.unmount()
+})
+
+const notice = (status: string, summary = '') => ({ ...ending, message: { type: 'user', role: 'user', content: `<task-notification><task-id>w1</task-id><status>${status}</status><summary>${summary}</summary></task-notification>` } })
+const again = { tool: 'Workflow', resumeFromRunId: 'wf_9', script: `export const meta = { name: 'build-it', description: '', phases: [{ title: 'Build' }] }` }
+
+test('a workflow taken up again leaves its old failure behind', async ($, on) => {
+  await working($, on)
+  await $.session.append(notice('failed', 'Workflow failed: schema error') as any)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'open-wf_9' })
+  expect(await said(pane)).toMatch(/schema error/)
+  await $.tool.call(again as any)
+  expect(await pane.find({ key: 'stop-wf_9' })).toBeDefined()
+  expect(await said(pane)).not.toMatch(/schema error/)
+  await $.session.append(notice('completed') as any)
+  expect(await said(pane)).not.toMatch(/schema error/)
+  await pane.unmount()
+})
+
+test('an agent that was stopped, then woken and finished, is not said to be stopped', async ($, on) => {
+  await working($, on)
+  await spawn($, 'solo', { background: true })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'stop-id-solo' })
+  await pane.press({ key: 'yes-id-solo' })
+  await pane.press({ key: 'agent-id-solo' })
+  expect(await said(pane)).toMatch(/You stopped it/)
+  await pane.press({ key: 'agent-id-solo' })
+  await spawn($, 'solo', { background: true, resume: { agentId: 'id-solo' } })
+  await $.turn.complete({ turnId: 'x', agentId: 'id-solo', reason: 'answer', answer: 'fine' } as any)
+  await pane.press({ key: 'agent-id-solo' })
+  expect(await said(pane)).not.toMatch(/You stopped it/)
+  await pane.unmount()
+})
+
+test('stopping a workflow that died with the app does not call it finished', async ($, on) => {
+  const told: string[] = []
+  const toasts: string[] = []
+  const clock = engine(on, {
+    'C:/u/.claude/projects/p/s1.jsonl': { at: T, text: JSON.stringify({ type: 'user', timestamp: new Date(T - 20 * MIN).toISOString(), toolUseResult: { status: 'async_launched', taskId: 'w7', runId: 'wf_1', workflowName: 'check' } }) },
+    [`${RUN}/journal.jsonl`]: { at: T, text: JSON.stringify({ type: 'started', key: 'a', agentId: 'a1', label: 'find', phase: 'Find' }) },
+    [`${RUN}/agent-a1.meta.json`]: { at: T - 5 * MIN }, [`${RUN}/agent-a1.jsonl`]: { at: T, text: '' },
+  })
+  on('ui.notify', (_: any, e: any) => { told.push(e.title); return { value: { isSent: true, channel: 'client' } } })
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  on('tool.call', () => ({ result: 'No task found with ID: w7', text: 'No task found with ID: w7', isError: true }))
+  await start($)
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'stop-wf_1' })
+  await pane.press({ key: 'yes-wf_1' })
+  await clock.advance(3000)
+  expect(told).toEqual([])
+  expect(toasts).toEqual(['Workflow had already ended.'])
+  expect(await said(pane)).toMatch(/stopped/)
+  await pane.unmount()
+})
+
+test('a real ending replaces the guess that a workflow was over, and is told', async ($, on) => {
+  on('classic.Stop', () => ({}))
+  const { clock, told } = await working($, on)
+  await clock.advance(20_000)
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
+  await clock.advance(2000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'open-wf_9' })
+  expect(await said(pane)).toMatch(/It ended without saying how/)
+  expect(told).toEqual([])
+  await $.session.append(notice('failed', 'x is not defined') as any)
+  await clock.advance(2000)
+  expect(await said(pane)).toMatch(/x is not defined/)
+  expect(await said(pane)).not.toMatch(/It ended without saying how/)
+  expect(told.length).toBe(1)
+  await pane.unmount()
+})
+
+test('a workflow taken up again before the mod loads is found, by name, at work and with its Stop', async ($, on) => {
+  const launch = (taskId: string, at: number) => JSON.stringify({ type: 'user', timestamp: new Date(at).toISOString(), toolUseResult: { status: 'async_launched', taskId, runId: 'wf_1', workflowName: 'check' } })
+  const clock = engine(on, {
+    'C:/u/.claude/projects/p/s1.jsonl': { at: T, text: [launch('w1', T - 60 * MIN), launch('w2', T - 5 * MIN - 1000)].join('\n') },
+    [`${HOME}/workflows/wf_1.json`]: { at: T - 30 * MIN, text: JSON.stringify({ status: 'killed', startTime: T - 60 * MIN, durationMs: 30 * MIN, workflowName: 'check', phases: [{ title: 'Find' }] }) },
+    [`${HOME}/workflows/scripts/check-wf_1.js`]: { at: T, text: `export const meta = { name: 'check', description: 'd', phases: [{ title: 'Find' }] }` },
+    [`${RUN}/journal.jsonl`]: { at: T, text: JSON.stringify({ type: 'started', key: 'a', agentId: 'a1', label: 'find', phase: 'Find' }) },
+    [`${RUN}/agent-a1.meta.json`]: { at: T - 5 * MIN }, [`${RUN}/agent-a1.jsonl`]: { at: T, text: '' },
+  })
+  await start($)
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await said(pane)).toMatch(/1 workflow running, 1 agent working/)
+  expect(await said(pane)).toMatch(/check/)
+  expect(await pane.find({ key: 'stop-wf_1' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('an agent found at load, outside any workflow, has the tokens it used before', async ($, on) => {
+  const reply = { type: 'assistant', timestamp: new Date(T - 9000).toISOString(), message: { id: 'm', model: 'claude-opus-5-6', usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 900_000, cache_creation_input_tokens: 0 }, content: [] } }
+  const clock = engine(on, { [`${HOME}/subagents/agent-p1.jsonl`]: { at: T, text: `${JSON.stringify(reply)}\n` } }, [], {
+    agents: [{ id: 'p1', description: 'big job', type: 'x', status: 'running', startTime: T - 30 * MIN, cost: { usd: 5 } }],
+  })
+  await start($)
+  await clock.advance(21_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'agent-p1' })
+  expect(await said(pane)).toMatch(/90[12]k tokens · ~\$5/)
+  await pane.unmount()
+})
+
+test('a failure in colour does not blank the pane', async ($, on) => {
+  const text = [
+    { type: 'assistant', timestamp: new Date(T - 9000).toISOString(), message: { id: 'm', model: 'claude-opus-5-6', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'npm test' } }] } },
+    { type: 'user', timestamp: new Date(T).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 'c1', is_error: true, content: 'Exit code 1 \x1b[31mFAIL\x1b[39m' }] } },
+  ].map(x => JSON.stringify(x)).join('\n') + '\n'
+  const clock = engine(on, {
+    [`${RUN}/journal.jsonl`]: { at: T, text: JSON.stringify({ type: 'started', key: 'a', agentId: 'a1', label: '\x1b[1mfind', phase: 'Find' }) },
+    [`${RUN}/agent-a1.meta.json`]: { at: T - 5 * MIN, text: '{}' }, [`${RUN}/agent-a1.jsonl`]: { at: T, text },
+  })
+  await start($)
+  await clock.advance(11_000)
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: 'agent-a1' })
+    expect(await said(pane)).toMatch(/Exit code 1 FAIL/)
+    await pane.press({ key: 'agent-a1' })
+    await pane.unmount()
+  }
+})
+
+test('outside the desktop app it does not claim to know the other chats', async ($, on) => {
+  const clock = engine(on, {}, [], {}, { list_sessions: () => 'no such server' })
+  await start($)
+  await clock.advance(11_000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await said(pane)).toMatch(/Other chats show only in the Claude desktop app/)
+  expect(await said(pane)).not.toMatch(/No other chat is working/)
+  await pane.unmount()
+})
+
+test('a tool call passes through untouched', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: { stdout: 'hi' } }))
+  await start($)
+  const ran = await $.tool.call({ tool: 'Bash', command: 'echo hi' })
+  expect((ran as any).result).toEqual({ stdout: 'hi' })
+})

@@ -1,0 +1,4 @@
+old-pictures/
+node_modules/
+.claude-plugin/types/
+.graph-indexer/

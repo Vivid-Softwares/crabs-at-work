@@ -1,0 +1,123 @@
+// What is worth telling the person, and how long a run has left. No `$` here, so tests can hold it.
+import type { Agent, Board, OtherChat, Run, Status } from '../types'
+import { MINUTE, clock, healthOf, isGuessed, phasesOf, span } from './core'
+
+export type News = { kind: 'stuck' | 'done' | 'failed'; title: string; text: string }
+
+/** What was so at the last look, so that only what changed since is told. */
+export type Seen = {
+  at: number
+  /** The computer slept, or the app did: silence until this time proves nothing. */
+  holdUntil: number
+  agents: Record<string, Status>
+  runs: Record<string, Status>
+  stuck: string[]
+}
+
+/** How many past agents the usual time is taken from. */
+export const PACE_KEPT = 60
+const PACE_LEAST = 5
+/** An agent shorter than this did no work to speak of. */
+const PACE_MIN_MS = 5000
+
+const listOf = (names: string[]) => (names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(' and '))
+const statuses = (list: { id: string; status: Status }[]) => Object.fromEntries(list.map(x => [x.id, x.status]))
+
+/** The news since the last look, and how long each agent took that ended well meanwhile. A first look has none. */
+export const newsOf = (seen: Seen | null, b: Board, now: number): { seen: Seen; news: News[]; took: number[] } => {
+  const slept = seen !== null && now - seen.at > MINUTE
+  const holdUntil = slept ? now + 2 * MINUTE : (seen?.holdUntil ?? 0)
+  const stuckNow = b.agents.filter(a => healthOf(a, now) === 'stuck')
+  const isHeld = now < holdUntil
+  const known = new Set(seen?.stuck ?? stuckNow.map(a => a.id))
+  const fresh = isHeld ? [] : stuckNow.filter(a => !known.has(a.id))
+  const news: News[] = []
+  if (fresh.length > 0) {
+    const run = b.runs.find(r => r.id === fresh[0]!.runId)
+    news.push({
+      kind: 'stuck',
+      title: fresh.length === 1 ? `${fresh[0]!.name} may be stuck` : `${fresh.length} agents may be stuck`,
+      text: `${fresh.length === 1 ? `No sign of life for ${span(now - fresh[0]!.lastAt)}` : listOf(fresh.map(a => a.name))}${run ? `, in ${run.name}` : ''}.`,
+    })
+  }
+  for (const run of b.runs) {
+    if (seen?.runs[run.id] !== 'running' || (run.status !== 'done' && run.status !== 'failed')) continue
+    const mine = b.agents.filter(a => a.runId === run.id)
+    const took = clock((run.endedAt ?? now) - (run.startedAt || Math.min(now, ...mine.map(a => a.startedAt))))
+    news.push({
+      kind: run.status,
+      title: `${run.name} ${run.status === 'done' ? 'finished' : 'failed'}`,
+      text: `${mine.length} agent${mine.length === 1 ? '' : 's'}, ${took}.`,
+    })
+  }
+  return {
+    seen: {
+      at: now, holdUntil, agents: statuses(b.agents), 
+      // One only guessed to be over still has its ending to tell.
+      runs: statuses(b.runs.map(r => (isGuessed(r) ? { ...r, status: 'running' as const } : r))),
+      stuck: stuckNow.map(a => a.id).filter(id => known.has(id) || !isHeld),
+    },
+    news,
+    took: b.agents
+      .filter(a => seen?.agents[a.id] === 'running' && a.status === 'done' && a.runId !== '' && a.endedAt !== null)
+      .map(a => a.endedAt! - a.startedAt)
+      .filter(ms => ms >= PACE_MIN_MS),
+  }
+}
+
+/** Another chat that has just come to need the person, in a line each. */
+export const chatNewsOf = (old: OtherChat[] | null, next: OtherChat[]): string[] => {
+  if (old === null) return []
+  return next.flatMap(c => {
+    const was = old.find(o => o.id === c.id)
+    if (c.state === 'needs_input' && was?.state !== 'needs_input') return [`${c.title} needs you`]
+    if (c.state === 'failed' && was?.state !== 'failed') return [`${c.title} failed`]
+    const stuck = c.work?.stuck ?? 0
+    // Its numbers come and go with its reports, so only a rise within one counts.
+    return was?.work && stuck > was.work.stuck ? [`${c.title}: ${stuck} agent${stuck === 1 ? '' : 's'} may be stuck`] : []
+  })
+}
+
+const middle = (list: number[]): number => {
+  const s = [...list].sort((x, y) => x - y)
+  const half = s.length >> 1
+  return s.length % 2 ? s[half]! : (s[half - 1]! + s[half]!) / 2
+}
+
+/**
+ * About how long a run still needs, or null when nothing supports a guess. Each
+ * phase takes as long as its agents usually do: by those done in the phase, else
+ * in the run, else in earlier runs (`pace`). Agents of a phase are taken to run
+ * side by side, and one past its usual time to need some 40% more.
+ */
+export const leftOf = (run: Run, agents: Agent[], pace: number[], now: number): number | null => {
+  if (run.status !== 'running') return null
+  const mine = agents.filter(a => a.runId === run.id)
+  if (mine.length === 0 || mine.some(a => healthOf(a, now) === 'stuck')) return null
+  const tookOf = (list: Agent[]) => list.filter(a => a.status === 'done' && a.endedAt !== null).map(a => a.endedAt! - a.startedAt)
+  const inRun = tookOf(mine)
+  const usual = (list: Agent[]): number | null => {
+    const own = tookOf(list)
+    return own.length > 0 ? middle(own) : inRun.length > 0 ? middle(inRun) : pace.length >= PACE_LEAST ? middle(pace) : null
+  }
+  const phases = phasesOf(run, agents)
+  const loose = mine.filter(a => !phases.some(p => p.title === a.phase))
+  const groups = [...phases.map(p => mine.filter(a => a.phase === p.title)), ...(loose.length > 0 ? [loose] : [])]
+  let left = 0
+  for (const group of groups) {
+    const each = usual(group)
+    if (each === null) return null
+    const live = group.filter(a => a.status === 'running')
+    if (live.length > 0) left += Math.max(...live.map(a => Math.max(each - (now - a.startedAt), 0.4 * Math.max(each, now - a.startedAt))))
+    else if (group.length === 0) left += each
+  }
+  return left > 0 ? left : null
+}
+
+/** A guess said as roughly as it is known. */
+export const aboutOf = (ms: number): string => {
+  const m = ms / MINUTE
+  if (m < 1) return 'under 1m'
+  const step = m < 10 ? 1 : m < 60 ? 5 : 15
+  return `about ${span(Math.round(m / step) * step * MINUTE)}`
+}
