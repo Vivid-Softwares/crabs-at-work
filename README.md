@@ -1,67 +1,160 @@
-# Agent Timeline
+<h1 align="center">Agent Timeline</h1>
 
-**See what Claude's workflows, agents and background tasks are doing, whether one looks stuck, and stop it.**
+<p align="center">
+  <b>See what Claude's agents are doing, whether one is stuck, and stop it.</b><br>
+  A free mod for Claude Code, in the Claude desktop app and in a terminal.
+</p>
 
-A mod for Claude Code. It adds one line above your prompt and a Timeline panel you can open beside
-the chat. It is made for the Claude desktop app (the Code tab) and also works, more plainly, in a
-terminal.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href=".claude-plugin/plugin.json"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVivid-Softwares%2Fagent-timeline%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=8b7cf6" alt="Version"></a>
+  <a href="https://code.claude.com/docs/en/plugins/mods/overview"><img src="https://img.shields.io/badge/Claude%20Code-mod-d97757" alt="Claude Code mod"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#what-it-looks-like">What it looks like</a> ·
+  <a href="#stop-something">Stop something</a> ·
+  <a href="#update-or-remove">Update or remove</a> ·
+  <a href="#questions">Questions</a> ·
+  <a href="#privacy">Privacy</a>
+</p>
+
+**Collapsed:** one line, right above your prompt box.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="pictures/timeline-dark.png">
-  <img src="pictures/timeline-light.png" width="780" alt="The Timeline panel: a workflow with three phases, three agents at work each with a moving bar and a Stop button, two finished agents, two background tasks and two other chats">
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/prompt-dark.png">
+  <img src="pictures/prompt-light.png" alt="The line sitting directly above the prompt box in the Claude desktop app">
 </picture>
 
-## What you get
+**Open:** press **Timeline** on that line, and the full panel opens beside the chat.
 
-- **Everything running, in one place:** workflows, agents, background tasks and your other chats.
-- **What each agent is doing right now,** such as the file it is reading or the command it is running.
-- **A warning when one goes quiet,** so you don't sit waiting for an agent that has stopped.
-- **Stop buttons** on the rows of things that can be stopped. They always ask first.
-- **A rough time left and a rough cost** for each workflow.
-- **Links to your other chats,** and a note when one needs you.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/app-dark.png">
+  <img src="pictures/app-light.png" alt="A chat in the Claude desktop app. A line above the prompt box says recipe-search, Build 1 of 4, about 30 minutes left. The Timeline panel beside the chat lists three working agents, two background tasks and two other chats, with Stop buttons">
+</picture>
+
+When Claude starts a workflow or several agents, it is hard to tell what they are doing. This mod adds:
+
+- **A line above your prompt box:** what is running, how far it is and roughly how long is left.
+- **A Timeline panel beside the chat:** each agent, what it is doing right now, and a rough cost.
+- **A warning when an agent goes silent,** so you don't sit waiting for one that has stopped.
+- **Stop buttons,** which always ask first.
 
 ## Install
 
-**Claude desktop app** (Code tab)
+Pick the one you use.
 
-1. Press **+** beside the prompt box, then **Plugins**, then **Add marketplace**.
-2. Enter `Vivid-Softwares/agent-timeline`.
-3. Add **agent-timeline**.
+### Claude desktop app
 
-**Terminal**, inside Claude Code:
+It works in the **Code** tab, not in ordinary chats.
+
+1. Open **Plugins** in the sidebar. If you see **Customize** instead, open that, then **Plugins**.
+2. Press **Add** at the top right, then **Add marketplace**.
+
+   <img src="pictures/add-marketplace.png" width="339" alt="The Add menu on the Plugins page. 1: the Add button. 2: Add marketplace">
+
+3. If you are asked how to add it, choose **Add from a repository**. Then paste this link and confirm:
+
+   ```
+   https://github.com/Vivid-Softwares/agent-timeline
+   ```
+
+4. Back on the Plugins page, search for **agent-timeline**. Open it and press the **Add** button on its own page.
+5. Go to the **Code** tab, start a new chat, type `/reload-plugins` and press Enter.
+
+**It worked if** a line above your prompt box says **Nothing running**. If not, see
+[I don't see the line](#i-dont-see-the-line).
+
+> **New words?** A *plugin* is an add-on for Claude. A *mod* is a plugin that changes how Claude looks or
+> behaves. A *marketplace* is a place to get plugins from; here, it is this GitHub page.
+
+### Terminal
+
+Start Claude Code with `claude`, then type these one at a time:
 
 ```
-/plugin install agent-timeline --marketplace Vivid-Softwares/agent-timeline
+/plugin marketplace add https://github.com/Vivid-Softwares/agent-timeline
 ```
 
-In chats that are already open, type `/reload-plugins` once.
+```
+/plugin install agent-timeline@vivid-software
+```
 
-The line then appears above your prompt. Press **Timeline** on it, or type `/timeline`, to open the
-panel.
+If it asks where to install, choose **Install for you**. If it tells you to run `/reload-plugins`, type that.
 
-## The line above your prompt
+**It worked if** a line above your prompt says **Nothing running**.
 
-It is always one line high, so your prompt never moves. It shows what matters most right now:
+## Use it
+
+There is nothing to set up. Ask Claude for something big, such as "use a workflow to…", and watch the line.
+
+To open the panel, press **Timeline** on the line, or type:
+
+```
+/timeline
+```
+
+## What it looks like
+
+### The line above your prompt box
+
+It is always one line, and it changes with what is going on:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/bar-dark.png">
   <img src="pictures/bar-light.png" width="720" alt="Five states of the line: working with about 30 minutes left, one agent may be stuck in red, waiting for you in amber, a single agent searching, and nothing running">
 </picture>
 
-## The Timeline panel
+### In a terminal
 
-### See what an agent did
+**Collapsed:** the same line, right above your prompt.
 
-Press an agent to see its last steps, how long each took, and what went wrong if one failed.
+<img src="pictures/terminal-closed.png" width="883" alt="Claude Code in a terminal: one line above the prompt says recipe-search, Build 1 of 4, about 30 minutes left, Timeline">
+
+**Open:** type `/timeline`, and the panel opens above your prompt too. It has plain bars instead of pictures; grey
+in a working agent's bar means it is thinking. Your other chats are not listed here.
+
+<img src="pictures/terminal.png" width="883" alt="Claude Code in a terminal after typing /timeline: the panel with three agents, their bars and Stop buttons, and under it the line above the prompt">
+
+To press the buttons with the keyboard:
+
+| Keys | What they do |
+| --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> then <kbd>Tab</kbd> | Go to the line. Do it again to go to the open panel |
+| <kbd>Tab</kbd> | Next button |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Scroll the panel |
+| <kbd>Enter</kbd> | Press the button |
+| <kbd>Esc</kbd> | Back to your prompt |
+
+To use the mouse instead, type `/tui fullscreen` first.
+
+### An agent's last steps
+
+Press an agent's name to see what it did, how long each step took, and what went wrong.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/steps-dark.png">
   <img src="pictures/steps-light.png" width="676" alt="An opened agent listing its last seven steps, one of them a failed test run with the reason in red">
 </picture>
 
-### Spot a stuck one and stop it
+### What the colours mean
 
-An agent that has been silent too long turns red. **Stop** says what will happen before you agree.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/key-dark.png">
+  <img src="pictures/key-light.png" width="780" alt="Key to the bars. Full purple: working. Sparse purple: thinking. Amber: too quiet, silent for 3 minutes, or 6 while thinking. Red: may be stuck, silent for 8 minutes, or 12 while thinking or in one command. Green: done. Red all the way along: failed. Grey: stopped">
+</picture>
+
+In the desktop app, each agent's crab dresses for what it is doing:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/crabs-dark.png">
+  <img src="pictures/crabs-light.png" width="700" alt="Six crabs: a hard hat for running a command, a detective for reading and searching, a chef for editing, a pirate for the web, an astronaut for thinking and a flag for done">
+</picture>
+
+## Stop something
+
+Press **Stop** at the end of its row. It says what will happen, and nothing stops until you agree.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/stop-dark.png">
@@ -75,62 +168,108 @@ An agent that has been silent too long turns red. **Stop** says what will happen
 | An agent in the background | That agent |
 | An agent the chat is waiting for | The agent and Claude's current reply |
 | A background task | That program |
-| Another chat | Claude's current reply there. Work in its background carries on |
+| Another chat | Claude's current reply there. Work in its background may carry on |
 
-### Your other chats
+## Update or remove
 
-In the desktop app, the panel also lists your other chats. Press a name to go to that chat.
-**Hide** shows this chat only and stops alerts about the others.
+### Claude desktop app
 
-## Reading the bars
+- **Update:** open **Plugins**, press **Add**, then **Manage marketplaces**. On this marketplace, choose
+  **Check for updates**, or turn on **Sync automatically**. Then type `/reload-plugins` in a new Code chat.
+- **Remove:** open **Plugins**, then **agent-timeline**. Open its menu and choose **Remove**.
 
-Each agent's bar is its life so far. All the agents in a workflow share one time scale, so you can
-see who started when.
+### Terminal
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="pictures/key-dark.png">
-  <img src="pictures/key-light.png" width="780" alt="Key to the bars. Full purple: working. Sparse purple: thinking. Amber: too quiet, silent for 3 minutes, or 6 while thinking. Red: may be stuck, silent for 8 minutes, or 12 while thinking or in one command. Green: done. Grey: stopped">
-</picture>
+Type these in your normal shell, not inside Claude. To update:
 
-"May be stuck" is a guess from silence, so take it as a prompt to look.
+```
+claude plugin marketplace update vivid-software
+claude plugin update agent-timeline@vivid-software
+```
 
-The crab shows the kind of work:
+Then type `/reload-plugins` in any Claude chat that is already open. To remove:
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="pictures/crabs-dark.png">
-  <img src="pictures/crabs-light.png" width="700" alt="Six crabs: a hard hat for running a command, a detective for reading and searching, a chef for editing, a pirate for the web, an astronaut for thinking and a flag for done">
-</picture>
+```
+claude plugin uninstall agent-timeline@vivid-software
+```
 
-## Workflow, agent or background task?
+## Questions
 
-- An **agent** is one Claude working on one piece of a job, alone or inside a workflow.
+### I don't see the line
+
+1. In the desktop app, check that you are in the **Code** tab, in a chat that runs on this computer. It does not
+   work in WSL or SSH chats there, and may not show in cloud chats.
+2. Open a new chat and type `/reload-plugins`. Do the same once in any older chat where you want the line.
+3. Check that **agent-timeline** is really added: on the **Plugins** page, or with `/plugin` in a terminal.
+4. Check your version. Mods need Claude Code 2.1.287 or newer in a terminal (`claude --version`), or 2.1.286 or
+   newer in the desktop app (type `/status` in a Code chat).
+
+### Other questions
+
+<details>
+<summary><b>What is the difference between a workflow, an agent and a background task?</b></summary>
+<br>
+
+- An **agent** is one Claude working on one piece of a job.
 - A **workflow** is a planned job where several agents work in phases.
-- A **background task** is an ordinary program left running, such as a local website. There is no AI
-  in it.
+- A **background task** is an ordinary program left running, such as a local website. There is no AI in it.
 
-## Good to know
+</details>
 
-- **Time left** is a rough guess from how long earlier agents took. A workflow doesn't say in advance
-  how many agents it will start, so its bar stays short of full until it ends.
-- **Cost** is what the work would cost at API list prices. It is an estimate, not a bill, and on a
-  subscription you don't pay it. A `+` means some work ran on a model whose price isn't known.
-- **Alerts** come when an agent may be stuck, when a workflow finishes or fails, and when another chat
-  needs you. Press **Alerts on** in the panel to turn them off for every chat.
-- **In a terminal** there are no pictures and no list of other chats.
+<details>
+<summary><b>Is an agent marked "may be stuck" really stuck?</b></summary>
+<br>
+
+Not always. It is a guess from how long the agent has been silent. Open it to see its last steps before
+you stop it.
+
+</details>
+
+<details>
+<summary><b>Do I pay the cost it shows?</b></summary>
+<br>
+
+Not on a subscription. It is an estimate of what the work would cost at Anthropic's API list prices, not a
+bill. A `+` means some work ran on a model whose price isn't known.
+
+</details>
+
+<details>
+<summary><b>How good is the time left?</b></summary>
+<br>
+
+Rough. It is worked out from how long earlier agents took. A workflow doesn't say in advance how many
+agents it will start, so its bar stays short of full until it ends.
+
+</details>
+
+<details>
+<summary><b>How do I hide my other chats, or turn off alerts?</b></summary>
+<br>
+
+In the panel, press **Hide** beside **Other chats**, or **Alerts on** at the top. Hiding your other chats
+also stops their alerts.
+
+Alerts come when an agent may be stuck, when a workflow finishes or fails, and when another chat needs you,
+fails or has an agent that may be stuck.
+
+</details>
 
 ## Privacy
 
-Nothing leaves your computer. The mod reads this chat's own files under `~/.claude/projects` and asks
-the desktop app for your list of chats. It stores a short summary of each chat (workflow names, counts
-and times) and how long the last 60 agents took. The only program it starts is the one that opens a
-chat when you press its name.
+Nothing leaves your computer. The mod reads this chat's own files under `~/.claude/projects` and asks the
+desktop app for your list of chats. It keeps a short summary of each chat (workflow and phase names,
+counts and times), how long the last 60 workflow agents took, and whether you turned alerts or other chats off. The only program it starts is the one that opens a chat when
+you press its name.
 
-## Licence and credits
+## License and credits
 
-[MIT](LICENSE). The pixel bar, the crabs and the look come from
-[savvy-progress](https://github.com/johnnyvizz/claude-kit), and the running clock from
-[Flightdeck](https://github.com/scasella/claude-flightdeck) and GlitchDeck. The "doing right now" line
-follows GlitchDeck, and earlier ideas came from Lot Map and Session Board. All are MIT. The notices
-for the code used here are in [THIRD-PARTY.md](THIRD-PARTY.md).
+[MIT](LICENSE): free to use, change and share.
 
-The pictures show made-up work, drawn by the mod's own code.
+The pixel bar, the crabs and the look come from [savvy-progress](https://github.com/johnnyvizz/claude-kit),
+and the running clock from [Flightdeck](https://github.com/scasella/claude-flightdeck) and GlitchDeck. Other
+ideas came from GlitchDeck, Lot Map and Session Board. The notices for the code used here are in
+[THIRD-PARTY.md](THIRD-PARTY.md).
+
+The pictures show made-up work. The terminal ones are Claude Code itself. The desktop ones are the mod's own
+drawings, set in a redrawn chat window.
