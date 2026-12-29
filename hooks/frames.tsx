@@ -8,7 +8,7 @@ import type { ClientModule, ElementConstructor, SvgProps } from 'claude-code'
 
 import { type Drawing, drawn } from './svg'
 
-export type FramesProps = { drawing: Drawing; frames: number; every: number; width: number; height: number; alt: string }
+export type FramesProps = { drawing: Drawing; frames: number; every: number; width: number; height: number; alt: string; isCentred: boolean }
 type State = { at: number }
 
 const Frames: ClientModule<FramesProps, State> = (props, surface) => {
@@ -24,7 +24,7 @@ const Frames: ClientModule<FramesProps, State> = (props, surface) => {
   }
   const shown = surface.isMotionReduced ? 0 : state.at % props.frames
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" {...(props.isCentred ? { flexGrow: 1, justifyContent: 'center' as const } : {})}>
       {Array.from({ length: props.frames }, (_, n) => (
         <Box display={n === shown ? 'flex' : 'none'}>
           <Svg source={drawn(props.drawing, n)} alt={props.alt} width={props.width} height={props.height} />

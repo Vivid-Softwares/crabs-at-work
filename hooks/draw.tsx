@@ -98,8 +98,8 @@ const Picture = (ui: Ui, key: string, x: { frames: number; every: number; width:
   const { Svg, Client } = ui
   if (!Svg) return null
   if (key === '' || !Client || ui.canMove === false) return <Svg source={drawn(drawing, null)} alt={x.alt ?? ''} width={x.width} height={x.height} />
-  const props: FramesProps = { drawing, frames: x.frames, every: x.every, width: x.width, height: x.height, alt: x.alt ?? '' }
-  // A Client is a line tall if nothing is said, and a track is less than that.
+  const props: FramesProps = { drawing, frames: x.frames, every: x.every, width: x.width, height: x.height, alt: x.alt ?? '', isCentred: !x.isWide }
+  // A Client is a line tall if nothing is said: a track is told to be less, the rest sit in its middle.
   return x.isWide
     ? <Client key={`moves-${key}`} module="./frames.tsx" props={props} width="100%" height={0.65} />
     : <Client key={`moves-${key}`} module="./frames.tsx" props={props} />
@@ -575,8 +575,10 @@ export const Band = (ui: Ui, s: Scene, act: Actions | null): RenderElement => {
   const title = lead.bar ? cutTo(lead.title, Math.max(12, Math.floor(s.columns * 0.3))) : lead.title
   const used = CRAB_W + widthOf(title, 14) + widthOf(lead.end || '0:00:00', 14) + widthOf(lead.more, 14) + (act ? 72 : 0) + (act && asked ? widthOf(askLabel, 14) + 24 : 0) + 4 * PX
   const barW = Math.floor((full - used) / 8) * 8
+  // The desktop app takes a plain row of words and buttons apart, sets the words on their baseline and
+  // lets it all wrap. It leaves a row alone that says how wide it is.
   return (
-    <Box flexDirection="row" alignItems="center" columnGap={1}>
+    <Box flexDirection="row" alignItems="center" columnGap={1} width="100%">
       {Svg ? Crab(ui, lead.kind, lead.kind === 'done', 'band') : <Text color={lead.tone}>●</Text>}
       <Box flexShrink={lead.bar ? 0 : 1} minWidth={0}>
         <Text weight="semibold" wrap="truncate-end" maxLines={1} {...(lead.tone === 'error' || lead.tone === 'warning' ? { color: lead.tone } : {})}>{title}</Text>

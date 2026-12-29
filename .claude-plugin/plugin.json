@@ -1,6 +1,6 @@
 {
   "name": "agent-timeline",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "See what every workflow, agent, background task and other chat is doing, whether it looks stuck, and stop any of them.",
   "author": {
     "name": "Vivid Software"

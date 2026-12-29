@@ -60,6 +60,16 @@ test('with nothing running the band is still there, on every surface', async ($,
   }
 })
 
+// The desktop app rebuilds a row that says nothing but its direction, alignment and gaps: its words
+// then sit lower than its buttons, and it wraps in a narrow window.
+test('the band says how wide it is, so the desktop app leaves its row alone', async ($, on) => {
+  engine(on)
+  await start($)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Box' }))?.props).toMatchObject({ flexDirection: 'row', alignItems: 'center', width: '100%' })
+  await ui.unmount()
+})
+
 test('a workflow already going when the mod loads is found and drawn', async ($, on) => {
   const row = (x: object) => JSON.stringify(x)
   const clock = engine(on, {
