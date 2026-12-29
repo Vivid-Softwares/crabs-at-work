@@ -91,7 +91,9 @@ export type OtherChat = { id: string; title: string; state: string; link: string
  * finished agents are folded to a count. `openRun`: the ended workflow whose
  * agents are listed, '' for none. `openAgent`: the agent whose steps are shown.
  * `hasAlerts`: trouble and endings are told as they happen. `askStop`: what the
- * person is being asked about stopping, or ''.
+ * person is being asked about stopping, or ''; it starts with `line:` where
+ * they asked above the prompt. `isTall`: the line above the prompt has its rows
+ * under it.
  */
 export type View = {
   hasOthers: boolean
@@ -100,6 +102,7 @@ export type View = {
   openAgent: string
   hasAlerts: boolean
   askStop: string
+  isTall: boolean
 }
 
 declare module 'claude-code' {

@@ -13,7 +13,7 @@ import {
   toolEnded, toolStarted, unknownTasks, unlistedRuns, upsertRun,
 } from './core'
 import { type Tally, costOf, dollarsOf, priceOfTally, tally } from './cost'
-import { Band, Pane, type Actions, type Scene, type Target, type Ui } from './draw'
+import { IN_LINE, Band, Pane, type Actions, type Scene, type Target, type Ui } from './draw'
 import { PACE_KEPT, type News, type Seen, chatNewsOf, newsOf } from './news'
 import { STEPS_KEPT, parseSteps } from './steps'
 import { isLiveBoard } from './svg'
@@ -28,13 +28,13 @@ const TICK_MS = 30_000
 const PART = 4 * 1024 * 1024
 const APP_SERVER = 'ccd_session_mgmt'
 
-const START_VIEW: View = { hasOthers: true, isDoneFolded: false, openRun: '', openAgent: '', hasAlerts: true, askStop: '' }
+const START_VIEW: View = { hasOthers: true, isDoneFolded: false, openRun: '', openAgent: '', hasAlerts: true, askStop: '', isTall: false }
 /** What of the view is kept, and shared by every chat. */
-const KEPT = ['hasOthers', 'hasAlerts'] as const
+const KEPT = ['hasOthers', 'hasAlerts', 'isTall'] as const
 
 const board = atom({ plugin: 'agent-timeline', key: 'board' } as const, EMPTY, { shape: 'board-1' })
 const others = atom({ plugin: 'agent-timeline', key: 'others' } as const, [], { shape: 'others-1' })
-const view = atom({ plugin: 'agent-timeline', key: 'view' } as const, START_VIEW, { shape: 'view-4' })
+const view = atom({ plugin: 'agent-timeline', key: 'view' } as const, START_VIEW, { shape: 'view-5' })
 const detail = atom({ plugin: 'agent-timeline', key: 'detail' } as const, null, { shape: 'detail-1' })
 const chatUsd = atom({ plugin: 'agent-timeline', key: 'chatUsd' } as const, 0)
 const isUsdPart = atom({ plugin: 'agent-timeline', key: 'isUsdPart' } as const, false)
@@ -517,17 +517,21 @@ const actionsOf = ($: $): Actions => ({
 /** A question about something that has ended is withdrawn, so it does not come back should that run again. */
 const forgetStop = async ($: $): Promise<void> => {
   const { askStop } = await read($, view)
-  if (askStop === '' || isRunning(await read($, board), askStop)) return
-  if ((await read($, others)).some(c => `chat:${c.id}` === askStop && c.state === 'working' && c.isRunning !== false)) return
+  const id = askStop.replace(IN_LINE, '')
+  if (id === '' || isRunning(await read($, board), id)) return
+  if ((await read($, others)).some(c => `chat:${c.id}` === id && c.state === 'working' && c.isRunning !== false)) return
   await update($, view, v => (v.askStop === askStop ? { ...v, askStop: '' } : v))
 }
 
 /** The view as last set, in this chat or another. */
 const recallView = async ($: $): Promise<void> => {
+  const wasTall = (await read($, view)).isTall
   for (const key of KEPT) {
     const kept = await $.store.get(key)
     if (typeof kept === 'boolean') await update($, view, v => (v[key] === kept ? v : { ...v, [key]: kept }))
   }
+  // The rows put away in another chat take a question asked on them along; one asked on the line alone stays.
+  await update($, view, v => (wasTall && !v.isTall && v.askStop.startsWith(IN_LINE) ? { ...v, askStop: '' } : v))
 }
 
 const sceneOf = async ($: $, columns: number, surface: string): Promise<Scene> => {
@@ -693,7 +697,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    return Band(uiOf($.ui.resolve(e), e.surface), await sceneOf($, e.props.bodyColumns, e.surface), actionsOf($))
+    return Band(uiOf($.ui.resolve(e), e.surface), await sceneOf($, e.props.bodyColumns, e.surface), actionsOf($), e.props.maxRows)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

@@ -19,8 +19,8 @@ export const LOOKS: Record<Health, Look> = {
 
 // A picture cannot see the app's theme, so it carries its own light and dark inks.
 const INKS = {
-  light: { live: '#6a64d8', ok: '#2c8557', warn: '#97640c', bad: '#c73a4a', off: '#8a8a85', k: '#e6e5e1', pt: '#fff' },
-  dark: { live: '#8f8cf4', ok: '#5fbf8f', warn: '#e6b04e', bad: '#f26d7a', off: '#7d7d79', k: '#30302f', pt: '#17161f' },
+  light: { chat: '#3f7fb8', live: '#6a64d8', ok: '#2c8557', warn: '#97640c', bad: '#c73a4a', off: '#8a8a85', k: '#e6e5e1', pt: '#fff' },
+  dark: { chat: '#7db7e8', live: '#8f8cf4', ok: '#5fbf8f', warn: '#e6b04e', bad: '#f26d7a', off: '#7d7d79', k: '#30302f', pt: '#17161f' },
 }
 const style = (used: (keyof typeof INKS.light)[]): string => {
   const rules = (inks: typeof INKS.light) => used.map(k => `.${k}{fill:${inks[k]}${k === 'k' || k === 'pt' ? '' : `;stroke:${inks[k]};stroke-width:0`}}`).join('')
@@ -30,26 +30,13 @@ const style = (used: (keyof typeof INKS.light)[]): string => {
 const xml = (s: string): string => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 const n = (x: number): string => String(Math.round(x * 10) / 10)
 
-// Close enough to the interface font's widths to know where words must be cut.
-const wide = (c: string): number => (c.charCodeAt(0) > 0x2e80 ? 1 : /[\s.,:;'|!il1jtfr()[\]/-]/.test(c) ? 0.34 : /[A-Zmw@%]/.test(c) ? 0.72 : 0.56)
-export const widthOf = (s: string, size: number): number => [...s].reduce((sum, c) => sum + wide(c) * size, 0)
-const cut = (s: string, size: number, room: number): string => {
-  if (widthOf(s, size) <= room) return s
-  let out = ''
-  for (const c of s) {
-    if (widthOf(`${out}${c}…`, size) > room) break
-    out += c
-  }
-  return `${out.trimEnd()}…`
-}
-
 /** Where its place turns out narrower than thought, a picture is squeezed sideways, never shrunk. */
 const page = (w: number, h: number, body: string): string =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${body}</svg>`
 
 /** Remembers what it drew for the last few hundred different askings: most of a redraw is what was there before. */
-const remembered = <A extends (string | number | boolean | null)[]>(draw: (...args: A) => string, most = 400): ((...args: A) => string) => {
-  const drawn = new Map<string, string>()
+const remembered = <A extends (string | number | boolean | null)[], T extends string | number = string>(draw: (...args: A) => T, most = 400): ((...args: A) => T) => {
+  const drawn = new Map<string, T>()
   return (...args) => {
     const key = args.join('|')
     let out = drawn.get(key)
@@ -60,6 +47,23 @@ const remembered = <A extends (string | number | boolean | null)[]>(draw: (...ar
     }
     return out
   }
+}
+
+// The interface font's widths, semibold and rounded up a little: words are cut only where they must be.
+const WIDTHS: [RegExp, number][] = [
+  [/[ijlI.,:;'|! ·]/, 0.28], [/[ftr()[\]]/, 0.36], [/[/"-]/, 0.42], [/[sczvxykJ?]/, 0.5], [/[ae$0-9–]/, 0.555],
+  [/[a-ln-vx-zEFLSTPBKXYZR]/, 0.61], [/[ACDGHNUVOQ&~+w]/, 0.75], [/…/, 0.76], [/[mMW@%]/, 0.92],
+]
+const wide = remembered((c: string): number => (c.charCodeAt(0) > 0x2e80 ? 1 : WIDTHS.find(([of]) => of.test(c))?.[1] ?? 0.65), 1000)
+export const widthOf = (s: string, size: number): number => [...s].reduce((sum, c) => sum + wide(c) * size, 0)
+export const cut = (s: string, size: number, room: number): string => {
+  if (widthOf(s, size) <= room) return s
+  let out = ''
+  for (const c of s) {
+    if (widthOf(`${out}${c}…`, size) > room) break
+    out += c
+  }
+  return `${out.trimEnd()}…`
 }
 
 /** The same noise every time, so the pixels stay put. */
@@ -95,21 +99,43 @@ const dots = (cols: number, rows: number, densityAt: (col: number) => number, gr
 
 // ---- The bar: how far a workflow is
 
-export const BAR_H = 17
+export const BAR_H = 22
 
 /** `value` is the share done and `ahead` the share handed out; the pill rides at the head of what is done. */
 export const barSvg = remembered((W: number, value: number, ahead: number, pill: string, look: Look, frame: number | null): string => {
   const cols = Math.floor((W - 2) / CELL)
-  const pillW = Math.min(W, 20 + widthOf(pill, 11.5))
+  const pillW = Math.min(W, 24 + widthOf(pill, 13))
   const filled = Math.floor(value * cols)
-  const handed = Math.floor(Math.min(1, value + ahead) * cols)
   const pillX = Math.max(0, Math.min(W - pillW, value * W - pillW))
-  const density = (c: number) => (c < filled ? 0.4 + 0.58 * (c / Math.max(1, filled)) ** 1.2 : c < handed ? 0.16 : 0)
+  // On a short bar the pill would cover all that is at work: some of it always shows, and moves.
+  const handed = Math.max(Math.floor(Math.min(1, value + ahead) * cols), ahead > 0 ? Math.ceil((pillX + pillW) / CELL) + 14 : 0)
+  // No dots right behind the pill: they would peep out at its round ends.
+  const isBehind = (c: number) => (c + 1) * CELL > pillX - 2 && c * CELL < pillX + pillW + 2
+  const density = (c: number) => (isBehind(c) ? 0 : c < filled ? 0.4 + 0.58 * (c / Math.max(1, filled)) ** 1.2 : c < handed ? 0.16 : 0)
   return page(W, BAR_H,
-    `${style([...new Set(['k', 'pt', look] as const)])}<clipPath id="c"><rect width="${W}" height="${BAR_H}" rx="8.5"/></clipPath><rect class="k" width="${W}" height="${BAR_H}" rx="8.5"/>` +
-    `<g clip-path="url(#c)">${field(look, 'translate(1.5,1.5)', cols, 5, density, frame)}</g><rect x="${n(pillX)}" width="${n(pillW)}" height="${BAR_H}" rx="8.5" class="${look}"/>` +
-    `<text x="${n(pillX + pillW / 2)}" y="12.6" class="pt" font-size="11.5" font-weight="600" text-anchor="middle" ${FONT}>${xml(cut(pill, 11.5, pillW - 14))}</text>`)
+    `${style([...new Set(['k', 'pt', look] as const)])}<clipPath id="c"><rect width="${W}" height="${BAR_H}" rx="11"/></clipPath><rect class="k" width="${W}" height="${BAR_H}" rx="11"/>` +
+    `<g clip-path="url(#c)">${field(look, 'translate(1.5,1.5)', cols, Math.floor((BAR_H - 1) / CELL), density, frame)}</g><rect x="${n(pillX)}" width="${n(pillW)}" height="${BAR_H}" rx="11" class="${look}"/>` +
+    `<text x="${n(pillX + pillW / 2)}" y="15.6" class="pt" font-size="13" font-weight="600" text-anchor="middle" ${FONT}>${xml(cut(pill, 13, pillW - 16))}</text>`)
 }, 40)
+
+/** Steps in one round of the busy bar. */
+export const BUSY = 8
+/** Work that cannot be measured: what it is at, and a wave of dots that runs on without end. It never stands for a share done. */
+export const busySvg = remembered((W: number, pill: string, look: Look, frame: number | null): string => {
+  const cols = Math.floor((W - 2) / CELL)
+  const rows = Math.floor((BAR_H - 1) / CELL)
+  const pillW = pill === '' ? 0 : Math.min(W, 24 + widthOf(pill, 13))
+  const first = pillW === 0 ? 0 : Math.ceil((pillW + 2) / CELL)
+  // Each step of the wave is two dots wide, and one step on in every frame.
+  const waves = Array.from({ length: BUSY }, (_, step) => {
+    const d = dots(cols, rows, c => (c < first || Math.floor(c / 2) % BUSY !== step ? 0 : 0.5))
+    const from = (step - (frame ?? 0) + BUSY) % BUSY
+    return d ? `<path class="d ${look}" transform="translate(1.5,1.5)" opacity="${[1, 0.8, 0.55, 0.35, 0.2, 0.2, 0.35, 0.65][(BUSY - from) % BUSY]}" d="${d}"/>` : ''
+  }).join('')
+  return page(W, BAR_H,
+    `${style(['k', 'pt', look])}<clipPath id="c"><rect width="${W}" height="${BAR_H}" rx="11"/></clipPath><rect class="k" width="${W}" height="${BAR_H}" rx="11"/><g clip-path="url(#c)">${waves}</g>` +
+    (pillW === 0 ? '' : `<rect width="${n(pillW)}" height="${BAR_H}" rx="11" class="${look}"/><text x="${n(pillW / 2)}" y="15.6" class="pt" font-size="13" font-weight="600" text-anchor="middle" ${FONT}>${xml(cut(pill, 13, pillW - 16))}</text>`))
+}, 120)
 
 export const TRACK_H = 11
 
@@ -153,10 +179,11 @@ export const trackOf = (W: number, a: Agent, from: number, to: number, now: numb
   const size = Math.max(1, to - from) / cols
   // However short, a life shows as a few pixels.
   const first = Math.max(0, Math.min(cols - 2, Math.floor((life.from - from) / size)))
-  const last = Math.min(cols - 1, Math.max(first + 1, Math.ceil((life.to - from) / size) - 1))
+  // The window is rounded up, and its end is called now: who still runs is drawn right up to it.
+  const last = a.status === 'running' ? cols - 1 : Math.min(cols - 1, Math.max(first + 1, Math.ceil((life.to - from) / size) - 1))
   // Work that went on until a moment ago reaches the end: else the next call would redraw it.
   const edge = life.work[life.work.length - 1]
-  if (a.status === 'running' && !tail && edge && edge[1] >= life.to - step) life.work[life.work.length - 1] = [edge[0], life.to]
+  if (a.status === 'running' && !tail && edge && edge[1] >= life.to - step) life.work[life.work.length - 1] = [edge[0], to]
   const kindAt = (c: number): string => {
     const start = from + c * size
     if (tail && start + size > tail[0]) return 't'
@@ -187,7 +214,8 @@ export const trackSvg = remembered((W: number, look: Look, tail: Look | '', isOv
 })
 
 /** A few pixels for the key. */
-export const swatchSvg = (density: number, look: Look): string => page(18, TRACK_H, `${style([look])}<path class="d ${look}" transform="translate(0,1.5)" d="${dots(6, 3, () => density)}"/>`)
+/** Without density it is a stretch of the empty track. */
+export const swatchSvg = (density: number, look: Look): string => density === 0 ? page(18, TRACK_H, `${style(['k'])}<rect class="k" width="18" height="${TRACK_H}" rx="3"/>`) : page(18, TRACK_H, `${style([look])}<path class="d ${look}" transform="translate(0,1.5)" d="${density < 0.5 ? 'M0 1h2M9 1h2M4 4h2M15 4h2M9 7h2M15 7h2' : dots(6, 3, () => density)}"/>`)
 
 // ---- The crabs
 
@@ -196,19 +224,29 @@ const COSTUME: Record<Kind, string> = {
 }
 export const CRAB_W = 26
 export const CRAB_H = 24
-export const crabSvg = remembered((kind: Kind, isAsleep: boolean, frame: number | null): string => page(CRAB_W, CRAB_H, crab(0, 0, COSTUME[kind], isAsleep, CRAB_W / CRAB_BOX, frame)))
+/** How far each is lifted, on the crab's own grid, so that hat and body together sit level with the words beside them. */
+const LIFT: Record<string, number> = { other: 4, careful: 2, explore: 1 }
+export const crabSvg = remembered((kind: Kind, isAsleep: boolean, frame: number | null): string => {
+  const scale = CRAB_W / CRAB_BOX
+  return page(CRAB_W, CRAB_H, crab(0, -(LIFT[COSTUME[kind]] ?? 0) * scale, COSTUME[kind], isAsleep, scale, frame))
+})
+
+/** A speech bubble the size of a crab: another chat. Its own colour, as none of the crabs and bars have; how it stands is said in words. */
+export const chatSvg = remembered((): string => page(CRAB_W, CRAB_H,
+  `${style(['chat', 'pt'])}<g shape-rendering="crispEdges"><path class="chat" d="M6 5h14v2h2v8h-2v2h-8v2h-2v2h-2v-4h-2v-2h-2v-8h2z"/><path class="pt" d="M8 10h2v2h-2zM12 10h2v2h-2zM16 10h2v2h-2z"/></g>`))
 
 // ---- Any of them by name: a moving one is drawn where it moves (frames.tsx), from these few facts
 
 export type Drawing =
   | { draw: 'bar'; facts: [width: number, value: number, ahead: number, pill: string, look: Look] }
+  | { draw: 'busy'; facts: [width: number, pill: string, look: Look] }
   | { draw: 'phase'; facts: [width: number, share: number, look: Look, isEmpty: boolean] }
   | { draw: 'track'; facts: Track }
   | { draw: 'crab'; facts: [kind: Kind, isAsleep: boolean] }
 
 /** One frame of it, or with null the picture standing still. */
 export const drawn = (x: Drawing, frame: number | null): string =>
-  x.draw === 'bar' ? barSvg(...x.facts, frame) : x.draw === 'phase' ? phaseSvg(...x.facts, frame) : x.draw === 'track' ? trackSvg(...x.facts, frame) : crabSvg(...x.facts, frame)
+  x.draw === 'bar' ? barSvg(...x.facts, frame) : x.draw === 'busy' ? busySvg(...x.facts, frame) : x.draw === 'phase' ? phaseSvg(...x.facts, frame) : x.draw === 'track' ? trackSvg(...x.facts, frame) : crabSvg(...x.facts, frame)
 
 export const isLiveBoard = (b: Board): boolean =>
   b.main.isWorking || [...b.runs, ...b.agents, ...b.tasks].some(x => x.status === 'running')

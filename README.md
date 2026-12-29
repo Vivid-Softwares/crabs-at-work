@@ -20,6 +20,8 @@
   <a href="#privacy">Privacy</a>
 </p>
 
+You choose how much you see.
+
 **Collapsed:** one line, right above your prompt box.
 
 <picture>
@@ -27,7 +29,16 @@
   <img src="pictures/prompt-light.png" alt="The line sitting directly above the prompt box in the Claude desktop app">
 </picture>
 
-**Open:** press **Timeline** on that line, and the full panel opens beside the chat.
+**More:** press **More**, and rows open under the line for your agents and background tasks. If there are many, the ones
+that need you come first and the rest are counted. Your other chats come last, under **Other chats**: each is a link that
+says whether it is working, finished or needs you. **Less** folds them away again.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/more-dark.png">
+  <img src="pictures/more-light.png" alt="The same line opened: under it are rows for the agents and background tasks, with small bars, times and Stop buttons, and last, under a divider that says Other chats, links to two other chats">
+</picture>
+
+**Timeline:** press **Timeline**, and the full panel opens beside the chat.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/app-dark.png">
@@ -37,6 +48,7 @@
 When Claude starts a workflow or several agents, it is hard to tell what they are doing. This mod adds:
 
 - **A line above your prompt box:** what is running, how far it is and roughly how long is left.
+- **Rows under that line, if you want them:** a handful, with whatever needs you kept in view.
 - **A Timeline panel beside the chat:** each agent, what it is doing right now, and a rough cost.
 - **A warning when an agent goes silent,** so you don't sit waiting for one that has stopped.
 - **Stop buttons,** which always ask first.
@@ -54,14 +66,23 @@ It works in the **Code** tab, not in ordinary chats.
 
    <img src="pictures/add-marketplace.png" width="339" alt="The Add menu on the Plugins page. 1: the Add button. 2: Add marketplace">
 
-3. If you are asked how to add it, choose **Add from a repository**. Then paste this link and confirm:
+3. A window opens. Choose **Add from a repository**.
+
+   <img src="pictures/add-repository.png" width="440" alt="The Add marketplace window. 3: Add from a repository">
+
+4. Press **Select a repository** and paste this link into the search box:
 
    ```
    https://github.com/Vivid-Softwares/agent-timeline
    ```
 
-4. Back on the Plugins page, search for **agent-timeline**. Open it and press the **Add** button on its own page.
-5. Go to the **Code** tab, start a new chat, type `/reload-plugins` and press Enter.
+   <img src="pictures/paste-link.png" width="440" alt="The Add marketplace window with the list under URL open. 4: the box that says Search GitHub or paste a repository URL">
+
+   Pick **agent-timeline** if it is listed, then confirm. The note in this window is Claude's own advice:
+   only add what you trust. All the code is on this page for you to read.
+
+5. Back on the Plugins page, search for **agent-timeline**. Open it and press the **Add** button on its own page.
+6. Go to the **Code** tab, start a new chat, type `/reload-plugins` and press Enter.
 
 **It worked if** a line above your prompt box says **Nothing running**. If not, see
 [I don't see the line](#i-dont-see-the-line).
@@ -89,7 +110,8 @@ If it asks where to install, choose **Install for you**. If it tells you to run 
 
 There is nothing to set up. Ask Claude for something big, such as "use a workflow to…", and watch the line.
 
-To open the panel, press **Timeline** on the line, or type:
+Press **More** on the line to see what is running. It is there when there is more to list than the line already says.
+To open the full panel, press **Timeline**, or type:
 
 ```
 /timeline
@@ -99,23 +121,30 @@ To open the panel, press **Timeline** on the line, or type:
 
 ### The line above your prompt box
 
-It is always one line, and it changes with what is going on:
+It stays one line unless you press **More**, and it changes with what is going on:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/bar-dark.png">
-  <img src="pictures/bar-light.png" width="720" alt="Five states of the line: working with about 30 minutes left, one agent may be stuck in red, waiting for you in amber, a single agent searching, and nothing running">
+  <img src="pictures/bar-light.png" width="720" alt="Six states of the line: Claude thinking, a workflow with about 30 minutes left, one agent may be stuck in red, waiting for you in amber, a single agent searching, and nothing running">
 </picture>
+
+A workflow's bar fills up as its agents finish. For Claude or an agent on its own nobody can know how much is left, so
+the bar only moves, to show that work is going on. On a very narrow window the bar gives way to words.
 
 ### In a terminal
 
-**Collapsed:** the same line, right above your prompt.
+**Collapsed:** the same line in words, right above your prompt.
 
-<img src="pictures/terminal-closed.png" width="883" alt="Claude Code in a terminal: one line above the prompt says recipe-search, Build 1 of 4, about 30 minutes left, Timeline">
+<img src="pictures/terminal-closed.png" width="883" alt="Claude Code in a terminal: one line above the prompt says recipe-search, Build 1 of 4, about 30 minutes left, More, Timeline">
 
-**Open:** type `/timeline`, and the panel opens above your prompt too. It has plain bars instead of pictures; grey
+**More:** rows for what is running.
+
+<img src="pictures/terminal-more.png" width="883" alt="Claude Code in a terminal: under the line are five rows, for three agents with small bars and two background tasks, with times and Stop buttons">
+
+**Timeline:** type `/timeline`, and the panel opens above your prompt too. It has plain bars instead of pictures; grey
 in a working agent's bar means it is thinking. Your other chats are not listed here.
 
-<img src="pictures/terminal.png" width="883" alt="Claude Code in a terminal after typing /timeline: the panel with three agents, their bars and Stop buttons, and under it the line above the prompt">
+<img src="pictures/terminal.png" width="883" alt="Claude Code in a terminal after typing /timeline: the panel with the workflow and its agents, their bars and Stop buttons, and under it the line above the prompt">
 
 To press the buttons with the keyboard:
 
@@ -142,7 +171,7 @@ Press an agent's name to see what it did, how long each step took, and what went
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/key-dark.png">
-  <img src="pictures/key-light.png" width="780" alt="Key to the bars. Full purple: working. Sparse purple: thinking. Amber: too quiet, silent for 3 minutes, or 6 while thinking. Red: may be stuck, silent for 8 minutes, or 12 while thinking or in one command. Green: done. Red all the way along: failed. Grey: stopped">
+  <img src="pictures/key-light.png" width="780" alt="Key to the bars. Full purple: working. Sparse purple: thinking. Empty: not running, as it had not started yet or had already ended. Amber: too quiet, silent for 3 minutes, or 6 while thinking. Red: may be stuck, silent for 8 minutes, or 12 while thinking or in one command. Green: done. Red all the way along: failed. Grey: stopped">
 </picture>
 
 In the desktop app, each agent's crab dresses for what it is doing:
@@ -154,7 +183,8 @@ In the desktop app, each agent's crab dresses for what it is doing:
 
 ## Stop something
 
-Press **Stop** at the end of its row. It says what will happen, and nothing stops until you agree.
+Press **Stop** beside it. In the desktop app it turns red when you point at it. It says what will
+happen, and nothing stops until you agree.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/stop-dark.png">
@@ -168,7 +198,20 @@ Press **Stop** at the end of its row. It says what will happen, and nothing stop
 | An agent in the background | That agent |
 | An agent the chat is waiting for | The agent and Claude's current reply |
 | A background task | That program |
-| Another chat | Claude's current reply there. Work in its background may carry on |
+| Another chat, from the Timeline panel | Claude's current reply there. Work in its background may carry on |
+
+### Can I carry on with it afterwards?
+
+There is no Resume button. Ask Claude in the same chat instead:
+
+| You stopped | What to ask | What you keep |
+| --- | --- | --- |
+| A workflow | "Resume that workflow" | The answers of agents that had finished. The others start again |
+| An agent | "Start that agent again" | Files it had already changed. The new agent starts from the beginning |
+| A background task | "Start it again" | Anything it had already saved |
+| Claude's reply, here or in another chat | "Continue", in that chat | The whole conversation up to there |
+
+Stopping never undoes changes that were already made to your files.
 
 ## Update or remove
 
@@ -230,7 +273,7 @@ you stop it.
 <br>
 
 Not on a subscription. It is an estimate of what the work would cost at Anthropic's API list prices, not a
-bill. A `+` means some work ran on a model whose price isn't known.
+bill. The figure at the top of the panel is for the whole of this chat, its agents included, and for no other chat. A `+` means some work ran on a model whose price isn't known.
 
 </details>
 
@@ -247,7 +290,8 @@ agents it will start, so its bar stays short of full until it ends.
 <summary><b>How do I hide my other chats, or turn off alerts?</b></summary>
 <br>
 
-In the panel, press **Hide** beside **Other chats**, or **Alerts on** at the top. Hiding your other chats
+In the panel, press **Hide** beside **Other chats**, or the bell at the top: green says
+**Alerts on**, and grey with a line through the bell says **Alerts off**. Hiding your other chats
 also stops their alerts.
 
 Alerts come when an agent may be stuck, when a workflow finishes or fails, and when another chat needs you,
@@ -259,8 +303,9 @@ fails or has an agent that may be stuck.
 
 Nothing leaves your computer. The mod reads this chat's own files under `~/.claude/projects` and asks the
 desktop app for your list of chats. It keeps a short summary of each chat (workflow and phase names,
-counts and times), how long the last 60 workflow agents took, and whether you turned alerts or other chats off. The only program it starts is the one that opens a chat when
-you press its name.
+counts and times), how long the last 60 workflow agents took, and whether you turned alerts or
+other chats off or left the rows under the line open. The only program it starts is the one that opens a chat
+when you press its name.
 
 ## License and credits
 
