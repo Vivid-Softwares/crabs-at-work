@@ -1,92 +1,136 @@
 # Agent Timeline
 
-See what every workflow, agent, background task and other chat is doing, whether it
-looks stuck, and stop it. Made for the Claude desktop app's Code tab; it also draws in a
-terminal, without the pictures and the other chats.
+**See what Claude's workflows, agents and background tasks are doing, whether one looks stuck, and stop it.**
 
-![The Timeline with a workflow, background tasks and other chats](pictures/moving.gif)
+A mod for Claude Code. It adds one line above your prompt and a Timeline panel you can open beside
+the chat. It is made for the Claude desktop app (the Code tab) and also works, more plainly, in a
+terminal.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/timeline-dark.png">
+  <img src="pictures/timeline-light.png" width="780" alt="The Timeline panel: a workflow with three phases, three agents at work each with a moving bar and a Stop button, two finished agents, two background tasks and two other chats">
+</picture>
+
+## What you get
+
+- **Everything running, in one place:** workflows, agents, background tasks and your other chats.
+- **What each agent is doing right now,** such as the file it is reading or the command it is running.
+- **A warning when one goes quiet,** so you don't sit waiting for an agent that has stopped.
+- **Stop buttons** on the rows of things that can be stopped. They always ask first.
+- **A rough time left and a rough cost** for each workflow.
+- **Links to your other chats,** and a note when one needs you.
 
 ## Install
 
-**In the Claude desktop app** (Code tab): press **+** beside the prompt box, then **Plugins**
-and **Add marketplace**, and give it `Vivid-Softwares/agent-timeline`. Then add **agent-timeline**.
+**Claude desktop app** (Code tab)
 
-**In a terminal**, inside Claude Code:
+1. Press **+** beside the prompt box, then **Plugins**, then **Add marketplace**.
+2. Enter `Vivid-Softwares/agent-timeline`.
+3. Add **agent-timeline**.
+
+**Terminal**, inside Claude Code:
 
 ```
 /plugin install agent-timeline --marketplace Vivid-Softwares/agent-timeline
 ```
 
-Then type `/reload-plugins` in each chat that is already open.
+In chats that are already open, type `/reload-plugins` once.
 
-## What it shows
+The line then appears above your prompt. Press **Timeline** on it, or type `/timeline`, to open the
+panel.
 
-**One line above the prompt**, always the same height: what is running, how far it is,
-and how long is left. It says so when something may be stuck or Claude is waiting for you.
+## The line above your prompt
 
-**The Timeline pane** (the **Timeline** button, or `/timeline`) has the rest:
+It is always one line high, so your prompt never moves. It shows what matters most right now:
 
-- **Workflows:** agents, time, a rough time left, tokens, a rough cost and each phase.
-- **Agents:** what each is doing right now, its life so far on one shared time axis, and
-  a running clock. Press an agent to see its last steps, and why it failed if it did.
-- **Background tasks:** servers, tests and other commands Claude left running.
-- **Finished workflows:** press one to open it.
-- **Other chats** (desktop app only): press a name to go to that chat. **Hide** shows this
-  chat only and also stops alerts about the others; the choice is kept, and every open chat
-  follows it within ten seconds.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/bar-dark.png">
+  <img src="pictures/bar-light.png" width="720" alt="Five states of the line: working with about 30 minutes left, one agent may be stuck in red, waiting for you in amber, a single agent searching, and nothing running">
+</picture>
 
-## Stopping things
+## The Timeline panel
 
-What runs has **Stop** at the end of its row, and asks before it stops anything.
+### See what an agent did
 
-| What | What stops |
+Press an agent to see its last steps, how long each took, and what went wrong if one failed.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/steps-dark.png">
+  <img src="pictures/steps-light.png" width="676" alt="An opened agent listing its last seven steps, one of them a failed test run with the reason in red">
+</picture>
+
+### Spot a stuck one and stop it
+
+An agent that has been silent too long turns red. **Stop** says what will happen before you agree.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/stop-dark.png">
+  <img src="pictures/stop-light.png" width="676" alt="An agent silent for 14 minutes, its bar red, with the question: Stop this agent? The workflow carries on without its answer. The buttons are Yes, stop it and Keep going">
+</picture>
+
+| Stop on | What stops |
 | --- | --- |
 | A workflow | The workflow and all its agents |
-| One agent in a workflow | That agent; the workflow goes on without its answer |
+| One agent in a workflow | That agent. The workflow goes on without its answer |
 | An agent in the background | That agent |
 | An agent the chat is waiting for | The agent and Claude's current reply |
 | A background task | That program |
-| Another chat | Claude's current reply there; work in its background carries on |
+| Another chat | Claude's current reply there. Work in its background carries on |
 
-## Workflow, agent, background task
+### Your other chats
 
-- A **workflow** is a planned job: several agents, in phases.
-- An **agent** is one Claude working on one piece, by itself or in a workflow.
-- A **background task** is an ordinary program left running. There is no AI in it.
+In the desktop app, the panel also lists your other chats. Press a name to go to that chat.
+**Hide** shows this chat only and stops alerts about the others.
 
-## How to read it
+## Reading the bars
 
-Thick pixels are work, thin ones are thinking. Amber is a silence longer than usual: 3
-minutes, or 6 while thinking. Red may be stuck: silent for 8 minutes, or 12 while thinking
-or in one command. Green is done. It is a guess from silence, so "may be stuck" is a prompt
-to look.
+Each agent's bar is its life so far. All the agents in a workflow share one time scale, so you can
+see who started when.
 
-The crab dresses for the work: hard hat for a command, detective for reading and searching,
-chef for editing, pirate for the web, astronaut for thinking.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/key-dark.png">
+  <img src="pictures/key-light.png" width="780" alt="Key to the bars. Full purple: working. Sparse purple: thinking. Amber: too quiet, silent for 3 minutes, or 6 while thinking. Red: may be stuck, silent for 8 minutes, or 12 while thinking or in one command. Green: done. Grey: stopped">
+</picture>
 
-A workflow does not say in advance how many agents it will start, so its bar stays short of
-full until it ends. **Time left** is a rough guess from how long earlier agents took.
+"May be stuck" is a guess from silence, so take it as a prompt to look.
 
-**Cost** is what the work would cost at API list prices. It is an estimate, not a bill: on a
-subscription you do not pay it. A `+` means some of it ran on a model whose price is not known,
-and so is not all in the sum.
+The crab shows the kind of work:
 
-**Alerts** tell you when an agent may be stuck, when a workflow finishes or fails, and when
-another chat needs you. Those about other chats appear inside Claude only. Press **Alerts on**
-in the pane to turn them all off, for every chat.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/crabs-dark.png">
+  <img src="pictures/crabs-light.png" width="700" alt="Six crabs: a hard hat for running a command, a detective for reading and searching, a chef for editing, a pirate for the web, an astronaut for thinking and a flag for done">
+</picture>
 
-## What it reads and writes
+## Workflow, agent or background task?
 
-It reads this chat's own files under `~/.claude/projects` and asks the desktop app for your
-list of chats. It keeps a short summary per chat (workflow names, counts, times) in its own
-store so your other chats can show it, and how long the last 60 agents took. Nothing leaves
-the computer. The only program it starts opens a chat when you press its name.
+- An **agent** is one Claude working on one piece of a job, alone or inside a workflow.
+- A **workflow** is a planned job where several agents work in phases.
+- A **background task** is an ordinary program left running, such as a local website. There is no AI
+  in it.
+
+## Good to know
+
+- **Time left** is a rough guess from how long earlier agents took. A workflow doesn't say in advance
+  how many agents it will start, so its bar stays short of full until it ends.
+- **Cost** is what the work would cost at API list prices. It is an estimate, not a bill, and on a
+  subscription you don't pay it. A `+` means some work ran on a model whose price isn't known.
+- **Alerts** come when an agent may be stuck, when a workflow finishes or fails, and when another chat
+  needs you. Press **Alerts on** in the panel to turn them off for every chat.
+- **In a terminal** there are no pictures and no list of other chats.
+
+## Privacy
+
+Nothing leaves your computer. The mod reads this chat's own files under `~/.claude/projects` and asks
+the desktop app for your list of chats. It stores a short summary of each chat (workflow names, counts
+and times) and how long the last 60 agents took. The only program it starts is the one that opens a
+chat when you press its name.
 
 ## Licence and credits
 
-MIT, see `LICENSE`.
+[MIT](LICENSE). The pixel bar, the crabs and the look come from
+[savvy-progress](https://github.com/johnnyvizz/claude-kit), and the running clock from
+[Flightdeck](https://github.com/scasella/claude-flightdeck) and GlitchDeck. The "doing right now" line
+follows GlitchDeck, and earlier ideas came from Lot Map and Session Board. All are MIT. The notices
+for the code used here are in [THIRD-PARTY.md](THIRD-PARTY.md).
 
-The pixel bar, the crabs and the look come from savvy-progress (johnnyvizz/claude-kit, MIT);
-the running clock comes from Flightdeck and GlitchDeck (MIT). Their notices are in
-`THIRD-PARTY.md`. The "doing right now" line follows GlitchDeck. Earlier ideas came from Lot Map and
-Session Board (MIT).
+The pictures show made-up work, drawn by the mod's own code.
