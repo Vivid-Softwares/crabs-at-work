@@ -3,8 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 const T = 1_798_490_000_000
 const MIN = 60_000
 const scroll = { offset: 0, bodyRows: 40 }
-const BAND = { plugin: 'agent-timeline', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll, view: {} } } as const
-const PANE = { plugin: 'agent-timeline', component: 'Pane', requestId: 'agent-timeline', props: { title: 'Timeline', isFocused: false, bodyColumns: 60, placement: 'dock', scroll, view: {} } } as const
+const BAND = { plugin: 'crabs-at-work', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll, view: {} } } as const
+const PANE = { plugin: 'crabs-at-work', component: 'Pane', requestId: 'crabs-at-work', props: { title: 'Timeline', isFocused: false, bodyColumns: 60, placement: 'dock', scroll, view: {} } } as const
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 const HOME = 'C:/u/.claude/projects/p/s1'
 const RUN = `${HOME}/subagents/workflows/wf_1`
@@ -145,7 +145,7 @@ test('Timeline opens the pane', async ($, on) => {
   await clock.advance(11_000)
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   await ui.press({ key: 'open' })
-  expect(opened).toEqual(['agent-timeline'])
+  expect(opened).toEqual(['crabs-at-work'])
   await ui.unmount()
 })
 

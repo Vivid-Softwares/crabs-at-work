@@ -1,4 +1,4 @@
-<h1 align="center">Agent Timeline</h1>
+<h1 align="center">Crabs at Work</h1>
 
 <p align="center">
   <b>See what Claude's agents are doing, whether one is stuck, and stop it.</b><br>
@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href=".claude-plugin/plugin.json"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVivid-Softwares%2Fagent-timeline%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=8b7cf6" alt="Version"></a>
+  <a href=".claude-plugin/plugin.json"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVivid-Softwares%2Fcrabs-at-work%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=8b7cf6" alt="Version"></a>
   <a href="https://code.claude.com/docs/en/plugins/mods/overview"><img src="https://img.shields.io/badge/Claude%20Code-mod-d97757" alt="Claude Code mod"></a>
 </p>
 
@@ -20,7 +20,7 @@
   <a href="#privacy">Privacy</a>
 </p>
 
-You choose how much you see.
+In the desktop app every agent is a small crab, dressed for its job. You choose how much you see.
 
 **Collapsed:** one line, right above your prompt box.
 
@@ -73,15 +73,15 @@ It works in the **Code** tab, not in ordinary chats.
 4. Press **Select a repository** and paste this link into the search box:
 
    ```
-   https://github.com/Vivid-Softwares/agent-timeline
+   https://github.com/Vivid-Softwares/crabs-at-work
    ```
 
    <img src="pictures/paste-link.png" width="440" alt="The Add marketplace window with the list under URL open. 4: the box that says Search GitHub or paste a repository URL">
 
-   Pick **agent-timeline** if it is listed, then confirm. The note in this window is Claude's own advice:
+   Pick **crabs-at-work** if it is listed, then confirm. The note in this window is Claude's own advice:
    only add what you trust. All the code is on this page for you to read.
 
-5. Back on the Plugins page, search for **agent-timeline**. Open it and press the **Add** button on its own page.
+5. Back on the Plugins page, search for **crabs-at-work**. Open it and press the **Add** button on its own page.
 6. Go to the **Code** tab, start a new chat, type `/reload-plugins` and press Enter.
 
 **It worked if** a line above your prompt box says **Nothing running**. If not, see
@@ -95,11 +95,11 @@ It works in the **Code** tab, not in ordinary chats.
 Start Claude Code with `claude`, then type these one at a time:
 
 ```
-/plugin marketplace add https://github.com/Vivid-Softwares/agent-timeline
+/plugin marketplace add https://github.com/Vivid-Softwares/crabs-at-work
 ```
 
 ```
-/plugin install agent-timeline@vivid-software
+/plugin install crabs-at-work@vivid-software
 ```
 
 If it asks where to install, choose **Install for you**. If it tells you to run `/reload-plugins`, type that.
@@ -219,7 +219,7 @@ Stopping never undoes changes that were already made to your files.
 
 - **Update:** open **Plugins**, press **Add**, then **Manage marketplaces**. On this marketplace, choose
   **Check for updates**, or turn on **Sync automatically**. Then type `/reload-plugins` in a new Code chat.
-- **Remove:** open **Plugins**, then **agent-timeline**. Open its menu and choose **Remove**.
+- **Remove:** open **Plugins**, then **crabs-at-work**. Open its menu and choose **Remove**.
 
 ### Terminal
 
@@ -227,13 +227,13 @@ Type these in your normal shell, not inside Claude. To update:
 
 ```
 claude plugin marketplace update vivid-software
-claude plugin update agent-timeline@vivid-software
+claude plugin update crabs-at-work@vivid-software
 ```
 
 Then type `/reload-plugins` in any Claude chat that is already open. To remove:
 
 ```
-claude plugin uninstall agent-timeline@vivid-software
+claude plugin uninstall crabs-at-work@vivid-software
 ```
 
 ## Questions
@@ -243,7 +243,7 @@ claude plugin uninstall agent-timeline@vivid-software
 1. In the desktop app, check that you are in the **Code** tab, in a chat that runs on this computer. It does not
    work in WSL or SSH chats there, and may not show in cloud chats.
 2. Open a new chat and type `/reload-plugins`. Do the same once in any older chat where you want the line.
-3. Check that **agent-timeline** is really added: on the **Plugins** page, or with `/plugin` in a terminal.
+3. Check that **crabs-at-work** is really added: on the **Plugins** page, or with `/plugin` in a terminal.
 4. Check your version. Mods need Claude Code 2.1.287 or newer in a terminal (`claude --version`), or 2.1.286 or
    newer in the desktop app (type `/status` in a Code chat).
 

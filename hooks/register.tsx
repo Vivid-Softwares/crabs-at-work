@@ -1,4 +1,4 @@
-// Agent Timeline: what every workflow, agent, background task and other chat is
+// Crabs at Work: what every workflow, agent, background task and other chat is
 // doing, on a band that is always there and in a pane with the full timeline.
 //
 // Ideas borrowed, with thanks, from savvy-progress (JohnnyVizz), Flightdeck,
@@ -18,7 +18,7 @@ import { PACE_KEPT, type News, type Seen, chatNewsOf, newsOf } from './news'
 import { STEPS_KEPT, parseSteps } from './steps'
 import { isLiveBoard } from './svg'
 
-const PANE = 'agent-timeline'
+const PANE = 'crabs-at-work'
 const TITLE = 'Timeline'
 const POLL_MS = 10_000
 const APP_MS = 30_000
@@ -32,15 +32,15 @@ const START_VIEW: View = { hasOthers: true, isDoneFolded: false, openRun: '', op
 /** What of the view is kept, and shared by every chat. */
 const KEPT = ['hasOthers', 'hasAlerts', 'isTall'] as const
 
-const board = atom({ plugin: 'agent-timeline', key: 'board' } as const, EMPTY, { shape: 'board-1' })
-const others = atom({ plugin: 'agent-timeline', key: 'others' } as const, [], { shape: 'others-1' })
-const view = atom({ plugin: 'agent-timeline', key: 'view' } as const, START_VIEW, { shape: 'view-5' })
-const detail = atom({ plugin: 'agent-timeline', key: 'detail' } as const, null, { shape: 'detail-1' })
-const chatUsd = atom({ plugin: 'agent-timeline', key: 'chatUsd' } as const, 0)
-const isUsdPart = atom({ plugin: 'agent-timeline', key: 'isUsdPart' } as const, false)
-const hasApp = atom({ plugin: 'agent-timeline', key: 'hasApp' } as const, false)
-const tick = atom({ plugin: 'agent-timeline', key: 'tick' } as const, 0)
-const pace = atom({ plugin: 'agent-timeline', key: 'pace' } as const, [])
+const board = atom({ plugin: 'crabs-at-work', key: 'board' } as const, EMPTY, { shape: 'board-1' })
+const others = atom({ plugin: 'crabs-at-work', key: 'others' } as const, [], { shape: 'others-1' })
+const view = atom({ plugin: 'crabs-at-work', key: 'view' } as const, START_VIEW, { shape: 'view-5' })
+const detail = atom({ plugin: 'crabs-at-work', key: 'detail' } as const, null, { shape: 'detail-1' })
+const chatUsd = atom({ plugin: 'crabs-at-work', key: 'chatUsd' } as const, 0)
+const isUsdPart = atom({ plugin: 'crabs-at-work', key: 'isUsdPart' } as const, false)
+const hasApp = atom({ plugin: 'crabs-at-work', key: 'hasApp' } as const, false)
+const tick = atom({ plugin: 'crabs-at-work', key: 'tick' } as const, 0)
+const pace = atom({ plugin: 'crabs-at-work', key: 'pace' } as const, [])
 
 type $ = EngineInterface
 

@@ -107,7 +107,7 @@ export type View = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'agent-timeline': {
+    'crabs-at-work': {
       board: Shaped<Board>
       others: Shaped<OtherChat[]>
       view: Shaped<View>

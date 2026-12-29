@@ -4,7 +4,7 @@
   "metadata": { "description": "Claude mods by Vivid Software." },
   "plugins": [
     {
-      "name": "agent-timeline",
+      "name": "crabs-at-work",
       "source": "./",
       "description": "See what every workflow, agent and background task is doing, whether it is stuck, how long is left and roughly what it costs."
     }
