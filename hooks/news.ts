@@ -1,8 +1,9 @@
 // What is worth telling the person, and how long a run has left. No `$` here, so tests can hold it.
 import type { Agent, Board, OtherChat, Run, Status } from '../types'
-import { MINUTE, clock, healthOf, isGuessed, phasesOf, span } from './core'
+import { MINUTE, askersOf, clock, healthOf, isGuessed, isQuestion, phasesOf, span } from './core'
 
-export type News = { kind: 'stuck' | 'done' | 'failed'; title: string; text: string }
+/** A later one takes the place of an earlier one with the same `key`, or else the same `kind`. */
+export type News = { kind: 'stuck' | 'done' | 'failed' | 'limit'; key?: string; title: string; text: string }
 
 /** What was so at the last look, so that only what changed since is told. */
 export type Seen = {
@@ -13,6 +14,8 @@ export type Seen = {
   runs: Record<string, Status>
   stuck: string[]
 }
+
+export const NEEDS_YOU = 'needs you'
 
 /** How many past agents the usual time is taken from. */
 export const PACE_KEPT = 60
@@ -79,12 +82,49 @@ export const chatNewsOf = (old: OtherChat[] | null, next: OtherChat[], told: Set
   if (old === null) return []
   return next.flatMap(c => {
     const was = old.find(o => o.id === c.id)
-    if (waits.has(c.id) && was?.state !== 'needs_input') return [`${c.title} needs you`]
+    // Answered and asking again between two looks, it seems never to have stopped waiting; only the time tells.
+    const isNext = !!was?.work?.since && !!c.work?.since && was.work.since !== c.work.since
+    if (waits.has(c.id) && (was?.state !== 'needs_input' || isNext)) return [`${c.title} ${NEEDS_YOU}`]
     if (c.state === 'failed' && was?.state !== 'failed') return [`${c.title} failed`]
     const stuck = c.work?.stuck ?? 0
     // Its numbers come and go with its reports, so only a rise within one counts.
     return was?.work && stuck > was.work.stuck ? [`${c.title}: ${stuck} agent${stuck === 1 ? '' : 's'} may be stuck`] : []
   })
+}
+
+/** What this chat waits for the person with, and since when it is so; 0 once the sound for it was made. */
+export type Rung = Record<string, number>
+/** An answer given at once needs no sound. */
+export const RING_AFTER_MS = 1500
+/** Agents that ask at about the same time interrupt the person once, not each. */
+export const RING_GAP_MS = 10_000
+/** A question its last reply ended with. */
+const LEFT = 'left'
+
+/**
+ * Whether it is time for a sound: this chat has just come to need the person, and still does. Each thing it
+ * waits with has one sound, however long it waits; what was there at the first look has none. Soon after a
+ * sound (`rangAt`) there is no other: what is asked beside a thing already told of goes with that, and what
+ * is asked after an answer has its sound a little later.
+ */
+export const ringOf = (old: Rung | null, b: Board, now: number, rangAt = 0): { rung: Rung; isDue: boolean } => {
+  const { main } = b
+  // A menu the person opened is no question to them.
+  const isHeld = main.waitingFor !== '' && main.waitingFor !== 'dialog open'
+  const calls = [...main.open, ...askersOf(b).flatMap(a => a.open)].filter(t => t.asksAt !== undefined || isQuestion(t.tool))
+  const waits = [...(isHeld && calls.length > 0 ? calls.map(t => t.id) : isHeld ? ['chat'] : []), ...(main.asks ? [LEFT] : [])]
+  const rung: Rung = {}
+  const isSoon = rangAt > 0 && now - rangAt < RING_GAP_MS
+  const hasTold = waits.some(id => old?.[id] === 0)
+  let isDue = false
+  for (const id of waits) {
+    const since = old === null ? 0 : (old[id] ?? now)
+    // Claude may still be writing the words that go with its question.
+    const isReady = since > 0 && now - since >= RING_AFTER_MS && (id !== LEFT || !main.isWorking) && (!isSoon || hasTold)
+    isDue ||= isReady && !isSoon
+    rung[id] = isReady ? 0 : since
+  }
+  return { rung, isDue }
 }
 
 const middle = (list: number[]): number => {

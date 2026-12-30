@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import type { Board, OtherChat } from '../types'
+import type { Board, Main, OtherChat } from '../types'
 import { EMPTY, MINUTE, endAgent, endById, heard, paceOf, startAgent, upsertRun } from './core'
-import { aboutOf, chatNewsOf, leftOf, newsOf } from './news'
+import { aboutOf, chatNewsOf, leftOf, newsOf, ringOf, type Rung } from './news'
 
 const T = 1_798_490_000_000
 const run = (phases: string[]) => upsertRun(EMPTY, { id: 'r', name: 'build-it', phases, startedAt: T })
@@ -68,6 +68,47 @@ describe('alerts', () => {
     expect(chatNewsOf([chat('needs_input', 5)], [], told)).toEqual([])
     expect(chatNewsOf([], [chat('needs_input', 5)], told)).toEqual([])
     expect(chatNewsOf([], [chat('needs_input', 9)], told)).toEqual(['Billing needs you'])
+    // Answered, and asking the next thing, before anyone looked again.
+    expect(chatNewsOf([chat('needs_input', 5)], [chat('needs_input', 12)], told)).toEqual(['Billing needs you'])
+    expect(chatNewsOf([chat('needs_input', 5)], [chat('needs_input', 5)])).toEqual([])
+  })
+})
+
+describe('the sound', () => {
+  /** How the chat stands at each second; the seconds at which there is a sound. */
+  const heardAt = (stands: Partial<Main>[]): number[] => {
+    let rung: Rung | null = null
+    let rangAt = 0
+    return stands.flatMap((main, i) => {
+      const x = ringOf(rung, { ...EMPTY, main: { ...EMPTY.main, ...main } }, T + i * 1000, rangAt)
+      rung = x.rung
+      if (x.isDue) rangAt = T + i * 1000
+      return x.isDue ? [i] : []
+    })
+  }
+  const ask = (id: string) => ({ id, tool: 'Bash', note: '', at: T, asksAt: T })
+  const wait = (...ids: string[]): Partial<Main> => ({ isWorking: true, waitingFor: 'permission prompt', open: ids.map(ask) })
+  test('comes once for each thing asked, and not for what was there at the first look', () => {
+    expect(heardAt([{}, ...Array(15).fill(wait('a')), ...Array(9).fill(wait('a', 'b')), wait('a')])).toEqual([3, 18])
+    expect(heardAt([wait('a'), wait('a'), wait('a'), wait('a')])).toEqual([])
+  })
+  test('comes once for several asked at about the same time, however many', () => {
+    const more = ['a', 'b', 'c', 'd', 'e']
+    expect(heardAt([{}, ...more.map((_, i) => wait(...more.slice(0, i + 1))), ...Array(30).fill(wait(...more))])).toEqual([3])
+  })
+  test('for what is asked soon after an answer it waits a little, and still comes', () => {
+    expect(heardAt([{}, wait('a'), wait('a'), wait('a'), {}, ...Array(30).fill(wait('b'))])).toEqual([3, 13])
+  })
+  test('does not come for what was answered at once, nor for a menu the person opened', () => {
+    expect(heardAt([{}, wait('a'), {}, {}, {}])).toEqual([])
+    expect(heardAt([{}, ...Array(5).fill({ waitingFor: 'dialog open' })])).toEqual([])
+  })
+  test('comes when a reply that asks something is over, and not again while a finished task has Claude at work', () => {
+    const left = { asks: true }
+    expect(heardAt([{}, { ...left, isWorking: true }, { ...left, isWorking: true }, { ...left, isWorking: true }, left, left, { ...left, isWorking: true }, left, left, {}, ...Array(8).fill(left)])).toEqual([4, 14])
+  })
+  test('an approval Claude settles by itself has none', () => {
+    expect(heardAt([{}, ...Array(5).fill({ isWorking: true, open: [ask('a')] })])).toEqual([])
   })
 })
 

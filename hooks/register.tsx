@@ -10,15 +10,17 @@ import type { Agent, Board, Detail, Motion, OtherChat, Snapshot, View } from '..
 import {
   ADOPT_MS, type AppRow, askedIn, isAnswer, brief, endsAsking, isAsking, isQuestion, leavesQuestion, EMPTY, EMPTY_MAIN, type Launch, MINUTE, endAgent, endById, endingsOf, foldBacked, foldFiles, heard, isSnapshot, joinOthers, launchesIn, noteOf,
   parseApp, paceOf, parseJournal, parseRunRecord, parseScript, plain, UNSAID, sentBehind, setCost, snapshotOf, startAgent, startTask, statusOf, stepEnded, stepStarted, str, textOf,
-  toolEnded, toolStarted, unknownTasks, unlistedRuns, upsertRun,
+  toolAllowed, toolAsks, toolEnded, toolStarted, unknownTasks, unlistedRuns, upsertRun,
 } from './core'
 import { type Tally, costOf, dollarsOf, priceOfTally, tally } from './cost'
 import { IN_LINE, Band, Pane, type Actions, type Scene, type Target, type Ui } from './draw'
-import { PACE_KEPT, type News, type Seen, chatNewsOf, newsOf } from './news'
+import { type Told, fillFrom, isKept, isTold, joinLimits, limitNewsOf, limitsFrom, stillTold } from './limits'
+import { NEEDS_YOU, PACE_KEPT, type News, type Rung, type Seen, chatNewsOf, newsOf, ringOf } from './news'
 import { STEPS_KEPT, parseSteps } from './steps'
 import { isLiveBoard } from './svg'
 
 const PANE = 'crabs-at-work'
+const SOUND = 'sounds/needs-you.wav'
 const TITLE = 'Timeline'
 const POLL_MS = 10_000
 /** How often the app is asked which chats there are; what the chats say of themselves is looked at in between. */
@@ -36,21 +38,25 @@ const TICK_MS = 30_000
 const PART = 4 * 1024 * 1024
 const APP_SERVER = 'ccd_session_mgmt'
 
-const START_VIEW: View = { hasOthers: true, isDoneFolded: false, openRun: '', openAgent: '', hasAlerts: true, askStop: '', isTall: false }
+const START_VIEW: View = { hasOthers: true, isDoneFolded: false, openRuns: [], openAgents: [], hasAlerts: true, hasSound: true, askStop: '', isTall: false }
 /** What of the view is kept, and shared by every chat. */
-const KEPT = ['hasOthers', 'hasAlerts', 'isTall'] as const
+const KEPT = ['hasOthers', 'hasAlerts', 'hasSound', 'isTall'] as const
 
 const board = atom({ plugin: 'crabs-at-work', key: 'board' } as const, EMPTY, { shape: 'board-1' })
 const others = atom({ plugin: 'crabs-at-work', key: 'others' } as const, [], { shape: 'others-1' })
-const view = atom({ plugin: 'crabs-at-work', key: 'view' } as const, START_VIEW, { shape: 'view-5' })
-const detail = atom({ plugin: 'crabs-at-work', key: 'detail' } as const, null, { shape: 'detail-1' })
+const view = atom({ plugin: 'crabs-at-work', key: 'view' } as const, START_VIEW, { shape: 'view-6' })
+const details = atom({ plugin: 'crabs-at-work', key: 'details' } as const, [], { shape: 'details-1' })
 const chatUsd = atom({ plugin: 'crabs-at-work', key: 'chatUsd' } as const, 0)
 const isUsdPart = atom({ plugin: 'crabs-at-work', key: 'isUsdPart' } as const, false)
+const fill = atom({ plugin: 'crabs-at-work', key: 'fill' } as const, null, { shape: 'fill-1' })
+const limits = atom({ plugin: 'crabs-at-work', key: 'limits' } as const, [], { shape: 'limits-1' })
 const hasApp = atom({ plugin: 'crabs-at-work', key: 'hasApp' } as const, false)
 const tick = atom({ plugin: 'crabs-at-work', key: 'tick' } as const, 0)
 const pace = atom({ plugin: 'crabs-at-work', key: 'pace' } as const, [])
 
 type $ = EngineInterface
+
+const isLoud = (v: View): boolean => v.hasAlerts && v.hasSound !== false
 
 /** Watching must never break what it watches: a failure here is dropped. */
 const quietly = async (work: () => Promise<unknown>): Promise<void> => {
@@ -168,18 +174,64 @@ const priceFound = async ($: $, home: string): Promise<void> => {
   }
 }
 
-/** Reads what the opened agent did last out of its own file. */
-const readDetail = async ($: $): Promise<void> => {
-  const { openAgent } = await read($, view)
-  const b = await read($, board)
-  const a = b.agents.find(x => x.id === openAgent)
-  const old = await read($, detail)
-  if (!a) {
-    if (old) await update($, detail, () => null)
-    return
+/** How long a press on an agent waits for its steps: with them there from the start, they slide open whole. */
+const STEPS_WAIT_MS = 150
+
+/** The most agents open at once: the steps of each are read again and again while it works. */
+const MOST_OPEN = 8
+
+const isSame = (x: Detail | undefined, y: Detail): boolean => x !== undefined && JSON.stringify({ ...x, readAt: 0 }) === JSON.stringify({ ...y, readAt: 0 })
+const noteDetail = async ($: $, a: Agent, next: Detail): Promise<void> => {
+  const old = (await read($, details)).find(d => d.agentId === a.id)
+  // Nothing new is not drawn again, but for the last reading of one that is over: it is then left alone.
+  if (isSame(old, next) && !isLast(a, next)) return
+  await update($, details, all => [...all.filter(d => d.agentId !== a.id), next])
+}
+/** Nothing more is written once it is over and was read since. */
+const isLast = (a: Agent, d: Detail): boolean => a.endedAt !== null && d.readAt > a.endedAt + POLL_MS
+
+/** Forgets the steps that are no longer to be seen. */
+const dropDetails = async ($: $): Promise<void> => {
+  const { openAgents, moving } = await read($, view)
+  const isSeen = (d: Detail) => openAgents.includes(d.agentId) || awaited.has(d.agentId) || moving?.[`steps:${d.agentId}`] !== undefined
+  if (!(await read($, details)).every(isSeen)) await update($, details, all => all.filter(isSeen))
+}
+
+/** Agents pressed open whose steps are being read. */
+const awaited = new Set<string>()
+
+/** Opens an agent, or shuts it. */
+const turnAgent = async ($: $, id: string): Promise<void> => {
+  if ((await read($, view)).openAgents.includes(id)) {
+    await turnFold($, 'steps', id, 'closing')
+    return dropDetails($)
   }
-  // Nothing more is written once it is over and was read since.
-  if (old?.agentId === a.id && a.endedAt !== null && old.readAt > a.endedAt + POLL_MS) return
+  const b = await read($, board)
+  const a = b.agents.find(x => x.id === id)
+  if (!a) return
+  awaited.add(id)
+  try {
+    const reading = quietly(async () => noteDetail($, a, await detailOf($, b, a)))
+    await Promise.race([reading, new Promise<void>(done => $.clock.after(STEPS_WAIT_MS, () => done()))])
+    await turnFold($, 'steps', id, 'opening')
+    await reading
+  } finally {
+    awaited.delete(id)
+  }
+}
+
+/** Reads what the opened agents did last out of their own files. */
+const readDetails = async ($: $): Promise<void> => {
+  const { openAgents } = await read($, view)
+  const b = await read($, board)
+  for (const a of b.agents.filter(x => openAgents.includes(x.id))) {
+    const old = (await read($, details)).find(d => d.agentId === a.id)
+    if (!old || !isLast(a, old)) await quietly(async () => noteDetail($, a, await detailOf($, b, a)))
+  }
+  await dropDetails($)
+}
+
+const detailOf = async ($: $, b: Board, a: Agent): Promise<Detail> => {
   const home = await homeOf($)
   let read_ = parseSteps('')
   try {
@@ -205,9 +257,7 @@ const readDetail = async ($: $): Promise<void> => {
       : a.status === 'stopped' && run?.status === 'stopped' ? 'Its workflow was stopped.'
       : a.status === 'failed' ? 'It ended without saying why.' : ''
   }
-  const next: Detail = { agentId: a.id, steps, why, readAt: await $.clock.now() }
-  // Another may have been opened meanwhile.
-  if ((await read($, view)).openAgent === a.id) await update($, detail, d => (d && JSON.stringify({ ...d, readAt: 0 }) === JSON.stringify({ ...next, readAt: 0 }) ? d : next))
+  return { agentId: a.id, steps, why, readAt: await $.clock.now() }
 }
 
 /** Sets the board right by the engine's own list of what runs in the background. */
@@ -306,11 +356,30 @@ const toldChats = new Set<string>()
 let asksSince = 0
 let isReading = false
 let slides = 0
+/** After this many the rows are there or gone at once. */
+const MOST_SLIDE_FAULTS = 3
+let slideFaults = 0
+const folds = new Map<string, number>()
 let publishedAt = 0
 let publishedText = ''
 let isPolling = false
+/** Until Claude has answered here, this chat is taken to have the limits the others were told. */
+let hasLimits = true
 let seen: Seen | null = null
 let seenChats: OtherChat[] | null = null
+let rung: Rung | null = null
+let rangAt = 0
+/** The input of each call that is open, by the call's id: tells apart two that look the same. */
+const inputs = new Map<string, Record<string, unknown>>()
+/** What a call carries beside its input. */
+const NOT_INPUT = new Set(['tool', 'tool_use_id', 'agentId', 'consent', 'requestMeta'])
+const isSameInput = (toolId: string, asked: unknown): boolean => {
+  const given = inputs.get(toolId)
+  if (given === undefined || typeof asked !== 'object' || asked === null) return false
+  const wants = asked as Record<string, unknown>
+  const keys = new Set([...Object.keys(wants), ...Object.keys(given).filter(k => !NOT_INPUT.has(k))])
+  return [...keys].every(k => JSON.stringify(given[k]) === JSON.stringify(wants[k]))
+}
 let isLooking = false
 let isPricing = false
 let priced = new Map<string, 'live' | 'over'>()
@@ -324,8 +393,11 @@ const failed = new Set<string>()
 /** Told by the system, so it reaches someone in another window, and on this chat for someone here. */
 const tell = async ($: $, news: News): Promise<void> => {
   $.ui.toast(`${news.title}. ${news.text}`, { timeoutMs: 8000 })
-  await $.ui.notify(news.text, { title: news.title, key: news.kind })
+  await $.ui.notify(news.text, { title: news.title, key: news.key ?? news.kind })
 }
+
+/** Heard only from the chat that is on the screen, so that one makes the sound for the others too. */
+const ring = ($: $): void => void quietly(() => $.audio.play({ asset: SOUND }))
 
 /** Looks for what changed in the last second. */
 const look = async ($: $): Promise<void> => {
@@ -335,6 +407,11 @@ const look = async ($: $): Promise<void> => {
     const now = await $.clock.now()
     const found = newsOf(seen, await read($, board), now)
     seen = found.seen
+    const asked = await read($, board)
+    const bell = ringOf(rung, asked, now, rangAt)
+    rung = bell.rung
+    if (bell.isDue) rangAt = now
+    if (bell.isDue && isLoud(await read($, view))) ring($)
     if (found.took.length > 0) await quietly(() => learn($, found.took))
     if (found.news.length > 0 && (await read($, view)).hasAlerts) for (const news of found.news) await quietly(() => tell($, news))
   } finally {
@@ -425,10 +502,43 @@ const joinRows = async ($: $, rows: AppRow[]): Promise<void> => {
   if (now >= chatHold) {
     const news = chatNewsOf(seenChats, next, toldChats)
     if (hasAlerts && hasOthers) for (const line of news) $.ui.toast(line, { timeoutMs: 8000 })
+    if (hasOthers && isLoud(await read($, view)) && news.some(line => line.endsWith(NEEDS_YOU))) ring($)
     seenChats = next
   }
   const old = await read($, others)
   if (JSON.stringify(old) !== JSON.stringify(next)) await update($, others, () => next)
+}
+
+/**
+ * How full the chat is, and the limits: the newest figures any chat was given. `isHeard`: Claude has just
+ * answered here, so these are new; an account that then has no limits has none to show.
+ */
+const noteUsage = async ($: $, told: { context?: unknown; rateLimits?: unknown; changed?: readonly string[] }, isHeard: boolean): Promise<void> => {
+  const now = await $.clock.now()
+  const full = fillFrom(told.context)
+  if (JSON.stringify(full) !== JSON.stringify(await read($, fill))) await update($, fill, () => full)
+  const own = limitsFrom(told.rateLimits)
+  // Before the first reply nothing is known; after it, an account that has limits was told them.
+  if (own.length > 0) hasLimits = true
+  else if (full) hasLimits = false
+  const kept = await $.store.get('limits')
+  const old = isKept(kept) ? stillTold(kept, now) : []
+  const all = isHeard ? joinLimits(old, own, now, told.changed?.includes('rateLimits') ?? false) : old
+  if (isHeard && hasLimits && JSON.stringify(all) !== JSON.stringify(old)) await $.store.set('limits', { v: 1, at: now, limits: all })
+  // One that this account does not have is another account's.
+  const next = !hasLimits ? [] : own.length === 0 ? all : own.map(l => all.find(x => x.kind === l.kind) ?? l)
+  if (JSON.stringify(next) !== JSON.stringify(await read($, limits))) await update($, limits, () => next)
+  if (!isHeard || !hasLimits || !(await read($, view)).hasAlerts) return
+  for (let tries = 0; tries < 4; tries++) {
+    const before = await $.store.get('limitsTold', { isVersioned: true })
+    const known: Told = isTold(before.value) ? before.value : {}
+    const found = limitNewsOf(known, next, now)
+    if (JSON.stringify(found.told) === JSON.stringify(known)) return
+    // Told only by the chat that wrote it down first: two may hear of it in the same moment.
+    if (!(await $.store.set('limitsTold', found.told, { ifVersion: before.version })).isSet) continue
+    for (const news of found.news) await quietly(() => tell($, news))
+    return
+  }
 }
 
 const poll = async ($: $): Promise<void> => {
@@ -442,9 +552,11 @@ const poll = async ($: $): Promise<void> => {
     await quietly(() => recallView($))
     await quietly(() => recallPace($))
     await quietly(() => share($))
-    await quietly(() => readDetail($))
+    await quietly(() => readDetails($))
     await quietly(async () => {
-      const { usd = 0, hasUnknownPrice = false } = (await $.session.usage()).cost ?? {}
+      const usage = await $.session.usage()
+      await quietly(() => noteUsage($, usage, false))
+      const { usd = 0, hasUnknownPrice = false } = usage.cost ?? {}
       // Drawn again only when what is said changes.
       if (dollarsOf(usd) !== dollarsOf(await read($, chatUsd))) await update($, chatUsd, () => usd)
       if (hasUnknownPrice !== (await read($, isUsdPart))) await update($, isUsdPart, () => hasUnknownPrice)
@@ -485,16 +597,57 @@ const noteResult = async ($: $, tool: string, input: unknown, raw: unknown): Pro
 
 /** The rows have arrived, or never will: from here on they are drawn as they stand. */
 const endSlide = async ($: $, way: View['slide']): Promise<void> => {
-  if ((await read($, view)).slide === way) await update($, view, v => ({ ...v, slide: '' as const }))
+  if ((await read($, view)).slide === way) await update($, view, v => (v.slide === way ? { ...v, slide: '' as const } : v))
+}
+
+/** The same for a fold of the panel. */
+const endFold = async ($: $, name: string, way: 'opening' | 'closing'): Promise<void> => {
+  if ((await read($, view)).moving?.[name] !== way) return
+  await update($, view, v => {
+    // Turned round since: it goes on.
+    if (v.moving?.[name] !== way) return v
+    const { [name]: _, ...moving } = v.moving
+    return { ...v, moving }
+  })
+  if (way === 'closing') await dropDetails($)
+}
+
+type Ways = NonNullable<View['moving']>
+/** A slide says when it is done. Should it not, its rows must not stay cut off. */
+const endLost = ($: $, ways: Ways): void => {
+  for (const [name, way] of Object.entries(ways)) {
+    const mine = (folds.get(name) ?? 0) + 1
+    folds.set(name, mine)
+    $.clock.after(SLIDE_LOST_MS, () => quietly(async () => { if (mine === folds.get(name)) await endFold($, name, way) }))
+  }
+}
+const standsStill = async ($: $): Promise<boolean> => failed.has('slide') || ((await read($, view)).motion ?? 'full') !== 'full'
+
+/** Opens or shuts one of those that can be open side by side; without a `to` it is turned round. Made from what is open at that moment, so that two quick presses both count. */
+const turnFold = async ($: $, kind: 'steps' | 'run', id: string, to?: 'opening' | 'closing'): Promise<void> => {
+  const isStill = await standsStill($)
+  const key = kind === 'run' ? 'openRuns' : 'openAgents'
+  let ways: Ways = {}
+  await update($, view, v => {
+    ways = {}
+    const isOpen = v[key].includes(id)
+    const isOpening = to === undefined ? !isOpen : to === 'opening'
+    if (isOpen === isOpening) return v
+    const rest = v[key].filter(x => x !== id)
+    const over = isOpening && kind === 'steps' ? rest.slice(0, Math.max(0, rest.length + 1 - MOST_OPEN)) : []
+    ways = { [`${kind}:${id}`]: isOpening ? 'opening' : 'closing', ...Object.fromEntries(over.map(x => [`${kind}:${x}`, 'closing' as const])) }
+    return { ...v, [key]: isOpening ? [...rest.slice(over.length), id] : rest, ...(isStill ? {} : { moving: { ...v.moving, ...ways } }) }
+  })
+  if (!isStill) endLost($, ways)
 }
 
 const setView = async ($: $, asked: Partial<View>): Promise<void> => {
-  const isStill = failed.has('slide') || ((await read($, view)).motion ?? 'full') !== 'full'
-  const part = asked.slide && isStill ? { ...asked, slide: '' as const } : asked
+  const isStill = await standsStill($)
+  const part = isStill ? { ...asked, ...(asked.slide ? { slide: '' as const } : {}), ...(asked.moving ? { moving: {} } : {}) } : asked
   // Kept first: the next poll reads it back and must not undo this.
   for (const key of KEPT) if (part[key] !== undefined) await $.store.set(key, part[key])
   if (part.motion !== undefined) await $.store.set('motion', part.motion)
-  await update($, view, v => ({ ...v, ...part }))
+  await update($, view, v => ({ ...v, ...part, ...(part.moving ? { moving: { ...v.moving, ...part.moving } } : {}) }))
   if (part.hasOthers) {
     // What changed while they were hidden is on the list by now, so it is no news.
     seenChats = null
@@ -507,13 +660,16 @@ const setView = async ($: $, asked: Partial<View>): Promise<void> => {
     const mine = ++slides
     $.clock.after(SLIDE_LOST_MS, () => quietly(async () => { if (mine === slides) await endSlide($, part.slide) }))
   }
+  endLost($, part.moving ?? {})
 }
 
 /** Turned on, alerts show themselves once, so the person sees whether they arrive. */
-const setAlerts = async ($: $, isOn: boolean): Promise<void> => {
-  await setView($, { hasAlerts: isOn })
-  if (!isOn) return
-  const sent = await $.ui.notify('You will hear when an agent may be stuck and when a workflow ends.', { title: 'Alerts are on', key: 'alerts' })
+const setAlerts = async ($: $, isOn: boolean, hasSound: boolean): Promise<void> => {
+  const wasOn = (await read($, view)).hasAlerts
+  await setView($, { hasAlerts: isOn, hasSound })
+  if (!isOn || wasOn) return
+  if (hasSound) ring($)
+  const sent = await $.ui.notify('You will be told when an agent may be stuck, when a workflow ends, when a chat needs you and when a usage limit is nearly used up.', { title: 'Alerts are on', key: 'alerts' })
   $.ui.toast(sent.isSent ? 'Alerts are on.' : `Alerts are on, inside this chat only: no system notifications here (${sent.reason}).`)
 }
 
@@ -576,13 +732,10 @@ const stopNow = async ($: $, asked: Target): Promise<void> => {
 const actionsOf = ($: $): Actions => ({
   openPane: () => quietly(() => $.ui.open({ id: PANE, title: TITLE })),
   set: (part: Partial<View>) => quietly(() => setView($, part)),
-  setAlerts: (isOn: boolean) => quietly(() => setAlerts($, isOn)),
+  setAlerts: (isOn: boolean, hasSound: boolean) => quietly(() => setAlerts($, isOn, hasSound)),
   stop: (target: Target) => quietly(() => stop($, target)),
-  showAgent: (id: string) =>
-    quietly(async () => {
-      await setView($, { openAgent: id })
-      await readDetail($)
-    }),
+  turnAgent: (id: string) => quietly(() => turnAgent($, id)),
+  turnRun: (id: string) => quietly(() => turnFold($, 'run', id)),
   goTo: (chat: OtherChat) =>
     quietly(async () => {
       const { platform } = await $.session.info()
@@ -627,10 +780,10 @@ const recallView = async ($: $): Promise<void> => {
 }
 
 const sceneOf = async ($: $, columns: number, surface: string): Promise<Scene> => {
-  const [b, chats, v, d, usual, usd, isPart, isTold, now] = await Promise.all([
-    read($, board), read($, others), read($, view), read($, detail), read($, pace), read($, chatUsd), read($, isUsdPart), read($, hasApp), $.clock.now(), read($, tick),
+  const [b, chats, v, d, usual, usd, isPart, full, used, hasAnswer, now] = await Promise.all([
+    read($, board), read($, others), read($, view), read($, details), read($, pace), read($, chatUsd), read($, isUsdPart), read($, fill), read($, limits), read($, hasApp), $.clock.now(), read($, tick),
   ])
-  return { board: b, others: v.hasOthers ? chats : [], view: v, detail: d, pace: usual, chatUsd: usd, isUsdPart: isPart, hasApp: isTold, now, columns, surface, isTerminal: surface === 'terminal' }
+  return { board: b, others: v.hasOthers ? chats : [], hidden: v.hasOthers ? [] : chats, view: v, details: d, pace: usual, chatUsd: usd, isUsdPart: isPart, fill: full, limits: used, hasApp: hasAnswer, now, columns, surface, isTerminal: surface === 'terminal' }
 }
 /** A terminal has a name for `Svg` too, but draws nothing for it. */
 const uiOf = (els: Ui, surface: string, motion: Motion): Ui => surface === 'terminal' ? {
@@ -641,6 +794,8 @@ const uiOf = (els: Ui, surface: string, motion: Motion): Ui => surface === 'term
   // The other surfaces have the name too, but draw nothing for it.
   Client: motion === 'light' || failed.has('clock') || surface !== 'desktop' ? undefined : els.Client,
   canMove: motion === 'full' && !failed.has('frames'),
+  canSlide: !failed.has('slide'),
+  slideRound: slideFaults,
 })
 
 export const register: Register = on => {
@@ -657,6 +812,8 @@ export const register: Register = on => {
     })
     seen = null
     seenChats = null
+    rung = null
+    rangAt = 0
     appRows = null
     joinedAt = 0
     priced = new Map()
@@ -676,6 +833,8 @@ export const register: Register = on => {
     ]
     toldAt = await $.clock.now()
     await quietly(() => recallAsk($))
+    // What is recalled was asked before: looks made while the app took its time knew nothing of it.
+    rung = null
     void quietly(() => poll($))
     void quietly(() => readChats($))
     return started
@@ -769,6 +928,7 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const id = e.tool_use_id
     const tool = String(e.tool)
+    inputs.set(id, e as unknown as Record<string, unknown>)
     await change($, (b, now) => toolStarted(b, e.agentId, { id, tool, note: noteOf(e), at: now }))
     const left = e.agentId === undefined ? leavesQuestion(tool, e) : null
     if (left !== null) await change($, b => ({ ...b, main: { ...b.main, asks: left } }))
@@ -783,6 +943,7 @@ export const register: Register = on => {
       result = 'result' in ran && !ran.isError ? ran.result : undefined
       return ran
     } finally {
+      inputs.delete(id)
       await change($, (b, now) => toolEnded(b, e.agentId, id, now))
       if (e.agentId === undefined && isQuestion(tool)) {
         // Picking from the choices answers whatever was open before them too.
@@ -791,6 +952,17 @@ export const register: Register = on => {
       }
       await quietly(() => noteResult($, tool, e, result))
     }
+  }).catch(($, e, next) => next(e))
+
+  // The person is asked, by the engine's own dialog: who asks is told here, and when it may go on by its call running or ending.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    await change($, (b, now) => toolAsks(b, e.agent_id, e.tool_name, noteOf(e.tool_input), now, toolId => isSameInput(toolId, e.tool_input)))
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('tool.run', async ($, e, next) => {
+    await change($, (b, now) => toolAllowed(b, e.agentId, e.tool_use_id, now))
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   on('session.append', async ($, e, next) => {
@@ -804,6 +976,11 @@ export const register: Register = on => {
       const endings = kind === 'composer' || kind === 'bridge' ? [] : endingsOf(textOf(e.message.content))
       if (endings.length) await change($, (b, now) => endings.reduce((x, end) => endById(x, end.id, end.status, now, end.why), b))
     }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.measure', async ($, e, next) => {
+    await quietly(() => noteUsage($, e, true))
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -821,14 +998,21 @@ export const register: Register = on => {
 
   on('ui.fault', async ($, e, next) => {
     const part = ['frames', 'slide'].find(x => e.module.includes(x)) ?? 'clock'
-    failed.add(part)
-    if (part === 'slide') await quietly(() => update($, view, v => ({ ...v, slide: '' as const })))
+    // Several may give up at the same moment: that is one time, and those of an earlier one are gone already.
+    if (part === 'slide' && Number(/~(\d+)$/.exec(e.element)?.[1] ?? 0) !== slideFaults) return next(e)
+    // On a busy computer it may happen; the next time they slide again.
+    if (part !== 'slide' || ++slideFaults >= MOST_SLIDE_FAULTS) failed.add(part)
+    if (part === 'slide') await quietly(() => update($, view, v => ({ ...v, slide: '' as const, moving: {} })))
     return next(e)
   })
 
   on('ui.message', async ($, e, next) => {
-    const slid = e.module.includes('slide') ? (e.data as { slid?: unknown } | null)?.slid : undefined
-    if (slid === 1 || slid === 0) await quietly(() => endSlide($, slid === 1 ? 'opening' : 'closing'))
+    const { slid, name } = (e.module.includes('slide') ? e.data ?? {} : {}) as { slid?: unknown; name?: unknown }
+    if (slid === 1 || slid === 0) {
+      const way = slid === 1 ? 'opening' : 'closing'
+      // The folds of the finished open and shut together, each with a part of its own.
+      await quietly(() => (name === 'line' ? endSlide($, way) : endFold($, str(name).startsWith('done:') ? 'done' : str(name), way)))
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 

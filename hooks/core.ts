@@ -93,9 +93,29 @@ export const toolEnded = (b: Board, id: string | undefined, toolId: string, now:
     const tool = a.open.find(t => t.id === toolId)
     const open = a.open.filter(t => t.id !== toolId)
     if (a.status !== 'running') return { ...a, open }
-    // The time a command ran is work, however silent it was.
-    return { ...a, open, lastAt: now, beats: addBeat(tool ? addBeat(a.beats, tool.at, tool.at) : a.beats, tool?.at ?? now, now) }
+    // The time a command ran is work, however silent it was. One the person said no to never ran.
+    const ranFrom = tool?.asksAt === undefined ? (tool?.at ?? now) : now
+    return { ...a, open, lastAt: now, beats: addBeat(tool ? addBeat(a.beats, tool.at, tool.at) : a.beats, ranFrom, now) }
   })
+}
+
+const mapOpen = (b: Board, id: string | undefined, fn: (open: OpenTool[]) => OpenTool[]): Board =>
+  id === undefined ? mapMain(b, m => ({ ...m, open: fn(m.open) })) : mapAgent(b, id, a => ({ ...a, open: fn(a.open) }))
+
+/** The engine asks the person about a call. It names the tool and what is asked, not the call: it is the
+ *  newest with the same input (`isSame`), else with the same note, which leaves much of the input out. */
+export const toolAsks = (b: Board, id: string | undefined, tool: string, note: string, now: number, isSame: (toolId: string) => boolean = () => false): Board =>
+  mapOpen(b, id, open => {
+    const fits = open.filter(t => t.tool === tool && t.asksAt === undefined)
+    const one = fits.filter(t => isSame(t.id)).pop() ?? fits.filter(t => t.note === note).pop() ?? fits.pop()
+    return one ? open.map(t => (t === one ? { ...t, asksAt: now } : t)) : open
+  })
+
+/** Allowed, or settled without the person: it runs from now on, so the wait is not counted as its work. */
+export const toolAllowed = (b: Board, id: string | undefined, toolId: string, now: number): Board => {
+  const open = id === undefined ? b.main.open : b.agents.find(a => a.id === id)?.open ?? []
+  if (!open.some(t => t.id === toolId && t.asksAt !== undefined)) return b
+  return mapOpen(heard(b, id, now), id, list => list.map(({ asksAt, ...t }) => (t.id === toolId ? { ...t, at: now } : asksAt === undefined ? t : { ...t, asksAt })))
 }
 
 /** The model was asked for its next reply: until it ends, silence is thinking. */
@@ -370,7 +390,12 @@ const VERBS: Record<string, string> = {
 export const verbOf = (tool: string): string => VERBS[tool] ?? toolName(tool)
 
 /** The call an agent is in, leaving out the thinking between calls. */
-export const callOf = (a: Pick<Agent, 'open'>): OpenTool | undefined => a.open.filter(t => t.tool !== THINKING).pop()
+export const callOf = (a: Pick<Agent, 'open'>): OpenTool | undefined => a.open.find(t => t.asksAt !== undefined) ?? a.open.filter(t => t.tool !== THINKING).pop()
+/** Those of its calls that have begun: one the person has yet to allow has not. */
+const begunOf = (a: Pick<Agent, 'open'>): OpenTool[] => a.open.filter(t => t.tool !== THINKING && t.asksAt === undefined)
+/** The agents that cannot go on before the person allows something, the longest waiting first. */
+export const askersOf = (b: Board): Agent[] =>
+  b.agents.filter(a => a.status === 'running' && callOf(a)?.asksAt !== undefined).sort((x, y) => callOf(x)!.asksAt! - callOf(y)!.asksAt!)
 
 // ---- What runs in the background, as the engine lists it
 
@@ -439,10 +464,11 @@ export const launchesIn = (text: string, wanted: ReadonlySet<string>): Map<strin
 
 // ---- Judging
 
-export type Health = 'working' | 'waiting' | 'quiet' | 'stuck' | Status
+export type Health = 'working' | 'asking' | 'waiting' | 'quiet' | 'stuck' | Status
 
 export const healthOf = (a: Pick<Agent, 'status' | 'open' | 'lastAt' | 'isHeard'>, now: number): Health => {
   if (a.status !== 'running') return a.status
+  if (a.open.some(t => t.asksAt !== undefined)) return 'asking'
   if (a.open.some(t => WAITING_TOOLS.has(t.tool))) return 'waiting'
   const calls = a.open.filter(t => t.tool !== THINKING)
   if (calls.length > 0) {
@@ -487,6 +513,7 @@ export const doingOf = (a: Agent, now: number): { kind: Kind; word: string; sinc
   // Known from its files alone: that it is at work shows, what it is at does not.
   if (!call && !a.isHeard) return { kind: 'other', word: 'working', since: now }
   if (!call) return { kind: 'thinking', word: 'thinking', since: a.lastAt }
+  if (call.asksAt !== undefined) return { kind: 'waiting', word: 'needs your OK', since: call.asksAt }
   if (WAITING_TOOLS.has(call.tool)) return { kind: 'waiting', word: 'waiting', since: call.at }
   const word = verbOf(call.tool)
   return { kind: KINDS[word] ?? 'other', word: word === 'command' ? 'running a command' : word, since: call.at }
@@ -502,6 +529,7 @@ export const wordsOf = (a: Agent, now: number): string => {
   if (health === 'stopped') return `stopped after ${took}`
   if (health === 'stuck') return open ? `stuck? ${verbOf(open.tool)} ${span(now - open.at)}` : `stuck? silent ${span(now - a.lastAt)}`
   if (health === 'quiet') return `quiet for ${span(now - a.lastAt)}`
+  if (health === 'asking') return `needs your OK, ${span(now - open!.asksAt!)}`
   if (health === 'waiting') return `waiting, ${took}`
   if (open) return `${verbOf(open.tool)} ${span(now - open.at)}`
   return now - a.lastAt > MINUTE ? `thinking ${span(now - a.lastAt)}` : 'working'
@@ -550,7 +578,7 @@ export const spansOf = (a: Agent, now: number): Spans => {
   const to = Math.max(a.endedAt ?? now, a.startedAt)
   const health = healthOf(a, now)
   const hasTail = health === 'quiet' || health === 'stuck'
-  const calls = a.status === 'running' ? a.open.filter(t => t.tool !== THINKING) : []
+  const calls = a.status === 'running' ? begunOf(a) : []
   const work = a.beats.map(([x, y]): Beat => [Math.max(x, a.startedAt), Math.min(y, to)]).filter(([x, y]) => y >= x)
   if (calls.length > 0) {
     const since = Math.min(...calls.map(t => t.at))
@@ -568,7 +596,7 @@ export const SLOTS = 50
 export const segmentsOf = (a: Agent, from: number, to: number, now: number): Segment[] => {
   const size = Math.max(1, to - from) / SLOTS
   const end = a.endedAt ?? now
-  const calls = a.open.filter(t => t.tool !== THINKING)
+  const calls = begunOf(a)
   const isInTool = a.status === 'running' && calls.length > 0
   const beats: Beat[] = isInTool ? addBeat(a.beats, Math.min(...calls.map(t => t.at)), now) : a.beats
   const lastWork = beats.length ? beats[beats.length - 1]![1] : a.startedAt
@@ -593,9 +621,9 @@ export const segmentsOf = (a: Agent, from: number, to: number, now: number): Seg
   return out
 }
 
-/** Trouble first, then running by start, then the newest ended. */
+/** Who waits for the person first, then trouble, then running by start, then the newest ended. */
 export const byUrgency = (agents: Agent[], now: number): Agent[] => {
-  const rank = (a: Agent) => ({ stuck: 0, quiet: 1, failed: 3 } as Record<string, number>)[healthOf(a, now)] ?? (a.status === 'running' ? 2 : 4)
+  const rank = (a: Agent) => ({ asking: -1, stuck: 0, quiet: 1, failed: 3 } as Record<string, number>)[healthOf(a, now)] ?? (a.status === 'running' ? 2 : 4)
   return [...agents].sort((x, y) => rank(x) - rank(y) || x.startedAt - y.startedAt)
 }
 

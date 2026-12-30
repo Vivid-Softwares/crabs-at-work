@@ -40,14 +40,14 @@ says whether it is working, finished or needs you, for example because it asked 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/more-dark.png">
-  <img src="pictures/more-light.png" alt="The same line opened: under it are rows for the agents and background tasks, with small bars, times and Stop buttons, and last, under a divider that says Other chats, links to two other chats">
+  <img src="pictures/more-light.png" alt="The same line opened: under it are rows for the agents and background tasks, with small bars, times and Stop buttons, then one small line with the usage limits and the context, and last, under a divider that says Other chats, links to two other chats">
 </picture>
 
 **Timeline:** press **Timeline**, and the full panel opens beside the chat.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/app-dark.png">
-  <img src="pictures/app-light.png" alt="A chat in the Claude desktop app. A line above the prompt box says recipe-search, Build 1 of 4, about 30 minutes left. The Timeline panel beside the chat lists three working agents, two background tasks and two other chats, with Stop buttons">
+  <img src="pictures/app-light.png" alt="A chat in the Claude desktop app. A line above the prompt box says recipe-search, Build 1 of 4, about 30 minutes left. The Timeline panel beside the chat shows bars for the context, the 5-hour limit and the weekly limit, and lists three working agents, two background tasks and two other chats, with Stop buttons">
 </picture>
 
 When Claude starts a workflow or several agents, it is hard to tell what they are doing. This mod adds:
@@ -55,6 +55,7 @@ When Claude starts a workflow or several agents, it is hard to tell what they ar
 - **A line above your prompt box:** what is running, how far it is and roughly how long is left.
 - **Rows under that line, if you want them:** a handful, with whatever needs you kept in view.
 - **A Timeline panel beside the chat:** each agent, what it is doing right now, and a rough cost.
+- **Your limits:** how much of the 5-hour and weekly limit is used, when each resets, and how full this chat is.
 - **A warning when an agent goes silent,** so you don't sit waiting for one that has stopped.
 - **Stop buttons,** which always ask first.
 
@@ -136,6 +137,21 @@ It stays one line unless you press **More**, and it changes with what is going o
 A workflow's bar fills up as its agents finish. For Claude or an agent on its own nobody can know how much is left, so
 the bar only moves, to show that work is going on. On a very narrow window the bar gives way to words.
 
+### When something needs your OK
+
+When an agent wants to do something that needs your permission, the line turns amber and names that agent. In a
+narrow window it only says that one needs you. Press **More** to see which one, and what it wants to do. You still
+answer in Claude's own box, as always.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/ok-dark.png">
+  <img src="pictures/ok-light.png" width="780" alt="The line in amber says recipe-search, Search box needs your OK. Opened, the Search box row says needs your OK and what for: Clear old index">
+</picture>
+
+In the desktop app you also hear a short, soft sound when a chat needs you: for your OK, or because Claude asked you
+something. If you answer right away, there is none. To turn it
+off, press the bell in the Timeline panel once: it then says **Alerts silent**.
+
 ### In a terminal
 
 **Collapsed:** the same line in words, right above your prompt.
@@ -144,12 +160,12 @@ the bar only moves, to show that work is going on. On a very narrow window the b
 
 **More:** rows for what is running.
 
-<img src="pictures/terminal-more.png" width="883" alt="Claude Code in a terminal: under the line are five rows, for three agents with small bars and two background tasks, with times and Stop buttons">
+<img src="pictures/terminal-more.png" width="883" alt="Claude Code in a terminal: under the line are five rows, for three agents with small bars and two background tasks, with times and Stop buttons, and a line with the usage limits and the context">
 
 **Timeline:** type `/timeline`, and the panel opens above your prompt too. It has plain bars instead of pictures; grey
 in a working agent's bar means it is thinking. Your other chats are not listed here.
 
-<img src="pictures/terminal.png" width="883" alt="Claude Code in a terminal after typing /timeline: the panel with the workflow and its agents, their bars and Stop buttons, and under it the line above the prompt">
+<img src="pictures/terminal.png" width="883" alt="Claude Code in a terminal after typing /timeline: the panel with the usage limits, the workflow and its agents, their bars and Stop buttons, and under it the line above the prompt">
 
 To press the buttons with the keyboard:
 
@@ -165,7 +181,7 @@ To use the mouse instead, type `/tui fullscreen` first.
 
 ### An agent's last steps
 
-Press an agent's name to see what it did, how long each step took, and what went wrong.
+Press an agent's name to see what it did, how long each step took, and what went wrong. You can keep several open.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="pictures/steps-dark.png">
@@ -292,12 +308,16 @@ agents it will start, so its bar stays short of full until it ends.
 </details>
 
 <details>
-<summary><b>How do I hide my other chats, or turn off alerts?</b></summary>
+<summary><b>How do I hide my other chats, or turn off alerts or the sound?</b></summary>
 <br>
 
-In the panel, press **Hide** beside **Other chats**, or the bell at the top: green says
-**Alerts on**, and grey with a line through the bell says **Alerts off**. Hiding your other chats
-also stops their alerts.
+In the panel, press **Hide** beside **Other chats**. Hiding them also stops their alerts and their sound.
+
+For alerts, press the bell at the top. Each press goes on to the next:
+
+- **Alerts on**: messages, and a sound when a chat needs you.
+- **Alerts silent**: the messages, without the sound.
+- **Alerts off**: neither.
 
 </details>
 
@@ -316,11 +336,28 @@ All your chats follow what you pick, within about ten seconds. A terminal has no
 </details>
 
 <details>
+<summary><b>Where do I see my usage limits?</b></summary>
+<br>
+
+At the top of the Timeline panel, and in small words under the rows that **More** opens. **Context** is how full this chat is.
+The figures turn amber when they run high, and a limit turns red from 90%. When nothing is running, the line itself
+names a limit that is at 90% or more.
+
+They are Claude Code's own figures, and appear once Claude has answered. If you pay per use with an API key there are no such
+limits, so only the context shows.
+
+</details>
+
+<details>
 <summary><b>When do alerts come?</b></summary>
 <br>
 
 Alerts come when an agent may be stuck, when a workflow finishes or fails, and when another chat needs you,
-fails or has an agent that may be stuck.
+fails or has an agent that may be stuck. One also comes when a usage limit reaches 80%, and one more at 95%.
+
+The sound comes only when a chat needs you, and only once, however long it waits. Several agents asking at about the same
+time make one sound. It plays from the chat you have open, so with no chat open in the app you won't hear it. In a
+terminal, only a Mac plays it.
 
 </details>
 
@@ -328,7 +365,7 @@ fails or has an agent that may be stuck.
 
 Nothing leaves your computer. The mod reads this chat's own files under `~/.claude/projects` and asks the
 desktop app for your list of chats. It keeps a short summary of each chat (workflow and phase names,
-counts and times, and whether it is waiting for you), how long the last 60 workflow agents took, and whether you turned alerts or
+counts and times, and whether it is waiting for you), how long the last 60 workflow agents took, how much of your usage limits is used, and whether you turned alerts, their sound or
 other chats off, left the rows under the line open or chose to have less movement. The only program it starts is the one that opens a chat
 when you press its name.
 

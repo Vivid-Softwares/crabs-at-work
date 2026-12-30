@@ -13,17 +13,28 @@ const RUN = `${HOME}/subagents/workflows/wf_1`
 const slashed = (path: string) => path.replace(/\\/g, '/')
 
 /** Stands for the engine and the disk beneath the mod. */
-const engine = (on: any, files: Record<string, { text?: string; at: number }> = {}, opened: string[] = [], kept: Record<string, unknown> = {}, app: Record<string, (e: any) => string> = {}) => {
+const engine = (on: any, files: Record<string, { text?: string; at: number }> = {}, opened: string[] = [], kept: Record<string, unknown> = {}, app: Record<string, (e: any) => string | Promise<string>> = {}) => {
   const clock = mock.clock(on, { now: T })
   // The mod's own store, in the open: what one chat keeps, every other reads.
-  on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
+  const versions: Record<string, number> = {}
+  on('store.get', (_: any, e: any) => ({ value: kept[e.key], ...(e.isVersioned ? { version: versions[e.key] ?? (kept[e.key] === undefined ? 0 : 1) } : {}) }))
   on('store.keys', () => ({ value: Object.keys(kept) }))
-  on('store.set', (_: any, e: any) => { kept[e.key] = e.value; return { value: undefined } })
+  on('store.set', (_: any, e: any) => {
+    const version = versions[e.key] ?? (kept[e.key] === undefined ? 0 : 1)
+    // Another chat was first with it.
+    const race = (kept.races as Record<string, unknown[]> | undefined)?.[e.key]?.shift()
+    if (race !== undefined) { kept[e.key] = race; versions[e.key] = version + 1 }
+    if (e.ifVersion !== undefined && e.ifVersion !== (versions[e.key] ?? version)) return { value: { isSet: false, version: versions[e.key]! } }
+    kept[e.key] = e.value
+    versions[e.key] = version + 1
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: version + 1 } }
+  })
   on('command.register', () => ({ value: { command: 'timeline' } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.info', () => ({ value: { transcriptPath: 'C:\\u\\.claude\\projects\\p\\s1.jsonl', platform: kept.platform ?? 'windows' } }))
   on('agent.list', () => ({ value: kept.agents ?? [] }))
-  on('session.usage', () => ({ value: { cost: { usd: 12.4 } } }))
+  on('session.usage', () => ({ value: { cost: { usd: 12.4 }, ...(kept.usage as object | undefined) } }))
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
   on('fs.stat', (_: any, e: any) => { const f = files[slashed(e.path)]; if (f?.text === undefined) throw new Error('ENOENT'); return { value: { kind: 'file', size: f.text.length, mtimeMs: f.at, isLink: false } } })
   on('fs.read', (_: any, e: any) => { const f = files[slashed(e.path)]; if (f?.text === undefined) throw new Error('ENOENT'); return { value: f.text } })
   on('fs.list', (_: any, e: any) => {
@@ -36,7 +47,7 @@ const engine = (on: any, files: Record<string, { text?: string; at: number }> = 
     }
     return { value: [...names.values()] }
   })
-  on('mcp.call', (_: any, e: any) => ({ value: { content: [{ type: 'text', text: app[e.tool] ? app[e.tool]!(e) : JSON.stringify(
+  on('mcp.call', async (_: any, e: any) => ({ value: { content: [{ type: 'text', text: app[e.tool] ? await app[e.tool]!(e) : JSON.stringify(
     e.tool === 'get_session' ? { sessionId: 'local_me', title: 'Me' } : [{ sessionId: 'local_b', title: 'Billing chat', state: 'needs_input', link: 'claude://claude.ai/epitaxy/local_b' }]) }] } }))
   on('ui.open', (_: any, e: any) => { opened.push(e.id); return { value: { isPlaced: true } } })
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
@@ -108,6 +119,8 @@ test('other chats can be hidden, and stay hidden in every chat', async ($, on) =
     await pane.press({ key: 'others' })
     expect(kept.hasOthers).toBe(false)
     expect(await said(band)).not.toMatch(/needs you/)
+    // In the panel they slide away where they can.
+    if (surface === 'desktop') await (pane as any).advance(400)
     expect(await said(pane)).not.toMatch(/Billing chat/)
     // The next poll must not bring them back.
     await clock.advance(31_000)
@@ -185,7 +198,8 @@ test('on Linux a chat opens with the system’s own opener, and a failure is sai
 })
 
 /** A workflow under way in a chat with alerts heard and stops counted. */
-const working = async ($: any, on: any, x: { stopped?: any; kept?: Record<string, unknown>; chatSaid?: string; chats?: object[]; usage?: any } = {}) => {
+const working = async ($: any, on: any, x: { stopped?: any; kept?: Record<string, unknown>; chatSaid?: string; chats?: object[]; usage?: any; held?: Promise<unknown>; gate?: { isOpen: boolean } } = {}) => {
+  const sounds: string[] = []
   const told: string[] = []
   const toasts: string[] = []
   const stops: any[] = []
@@ -197,7 +211,13 @@ const working = async ($: any, on: any, x: { stopped?: any; kept?: Record<string
   })
   on('ui.notify', (_: any, e: any) => { told.push(`${e.title} | ${e.text}`); return { value: { isSent: true, channel: 'client' } } })
   on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
-  on('tool.call', (_: any, e: any) => {
+  on('audio.play', (_: any, e: any) => { sounds.push(e.clip?.asset ?? JSON.stringify(e)); return { value: undefined } })
+  on('session.state', (_: any, e: any) => ({ status: e.status }))
+  on('classic.PermissionRequest', () => ({}))
+  if (x.gate) on('tool.run', (_: any, e: any, next: any) => (x.gate!.isOpen ? { result: { stdout: '' } } : next(e)))
+  on('tool.call', async (_: any, e: any) => {
+    // Held until the test says so, as the engine holds it for the person.
+    if (e.command === 'ask first' || e.pattern === 'ask first') return x.held
     if (e.tool === 'Bash') return { result: { stdout: '', backgroundTaskId: 'b1' } }
     if (e.tool === 'Agent') return { result: { status: 'async_launched', agentId: `id-${e.description}` } }
     if (e.tool !== 'TaskStop') return { result: { status: 'async_launched', taskId: 'w1', runId: 'wf_9', workflowName: 'build-it' } }
@@ -212,7 +232,7 @@ const working = async ($: any, on: any, x: { stopped?: any; kept?: Record<string
   await $.tool.call({ tool: 'Workflow', script: `export const meta = { name: 'build-it', description: '', phases: [{ title: 'Build' }] }` } as any)
   await $.agent.spawn({ prompt: 'p', description: 'engine', subagentType: 'workflow-subagent', workflow: { runId: 'wf_9', agentIndex: 1 } } as any)
   await clock.advance(2000)
-  return { clock, told, toasts, stops, aborted, asked }
+  return { clock, told, toasts, stops, aborted, asked, sounds }
 }
 const ending = { door: 'delivery', origin: { kind: 'task-notification' }, uuid: 'u', message: { type: 'user', role: 'user', content: '<task-notification><task-id>w1</task-id><status>completed</status></task-notification>' } }
 
@@ -332,6 +352,7 @@ test('pressing an agent shows its last steps, pressing again puts them away', as
     await pane.press({ key: 'agent-a1' })
     for (const words of [/Run the tests/, /2 failed/, /12s/, /~\$\d/]) expect(await said(pane)).toMatch(words)
     await pane.press({ key: 'agent-a1' })
+  if (surface === 'desktop') await (pane as any).advance(400)
     expect(await said(pane)).not.toMatch(/Run the tests/)
     await pane.unmount()
   }
@@ -365,29 +386,44 @@ test('nothing drawn changes from one second to the next, so scrolling stays smoo
   await pane.unmount()
 })
 
-test('what is at work moves by showing one still frame after another, and rests when less motion is asked for', async ($, on) => {
+test('what is at work moves by itself, in whole steps, and rests when less motion is asked for', async ($, on) => {
   await working($, on)
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  for (const [key, ms] of [['moves-id-engine', 250], ['moves-track-id-engine', 500]] as const) {
-    const shown = async () => {
-      const boxes = (await pane.findAll({ type: 'Box', in: key } as any)).filter((x: any) => x.props.display) as any[]
-      expect(boxes.length).toBe(4)
-      const on = boxes.filter(x => x.props.display === 'flex')
-      expect(on.length).toBe(1)
-      return boxes.indexOf(on[0])
-    }
-    const sources = (await pane.findAll({ type: 'Svg', in: key } as any)).map((x: any) => x.props.source)
-    expect(new Set(sources).size).toBe(4)
-    const first = await shown()
-    await pane.advance(ms)
-    expect(await shown()).toBe((first + 1) % 4)
-    // The frames themselves stay as they are, so nothing is loaded again.
-    expect((await pane.findAll({ type: 'Svg', in: key } as any)).map((x: any) => x.props.source)).toEqual(sources)
+  const source = async (key: string) => (await pane.findAll({ type: 'Svg', in: key } as any)).map((x: any) => x.props.source as string).join()
+  const KEYS = ['moves-id-engine', 'moves-track-id-engine']
+  // Still until it is on screen: the browser would hold it, and might never let go.
+  for (const key of KEYS) expect(await source(key)).not.toMatch(/<animate/)
+  await pane.advance(400)
+  const first = await Promise.all(KEYS.map(source))
+  for (const x of first) {
+    const steps = x.match(/<animate[^>]*>/g) ?? []
+    expect(steps.length).toBeGreaterThan(0)
+    // Gliding would be repainted at every refresh of the screen.
+    for (const step of steps) expect(step).toMatch(/calcMode="discrete" begin="-[\d.]+s" dur="[12]s" repeatCount="indefinite"/)
   }
-  await pane.setMotionReduced(true)
-  const before = JSON.stringify(await pane.findAll({ type: 'Box', in: 'moves-id-engine' } as any))
+  // Nothing is drawn for its steps; after a few seconds it is handed over anew, the same but for the beat.
+  await pane.advance(3500)
+  expect(await Promise.all(KEYS.map(source))).toEqual(first)
   await pane.advance(1000)
-  expect(JSON.stringify(await pane.findAll({ type: 'Box', in: 'moves-id-engine' } as any))).toBe(before)
+  const second = await Promise.all(KEYS.map(source))
+  const bare = (x: string) => x.replace(/ id="m\d+"| begin="[^"]*"/g, '')
+  second.forEach((x, i) => {
+    expect(bare(x)).toBe(bare(first[i]!))
+    expect(x).toMatch(/<svg id="m\d+"/)
+  })
+  await pane.setMotionReduced(true)
+  for (const key of KEYS) expect(await source(key)).not.toMatch(/<animate/)
+  // Moving again, or another picture in its place: on the beat of that moment, not of the last handing over.
+  const made = async () => Number((await source(KEYS[0]!)).match(/id="m(\d+)"/)?.[1])
+  await pane.advance(700)
+  const before = Date.now()
+  await pane.setMotionReduced(false)
+  expect(await made()).toBeGreaterThanOrEqual(before)
+  const kind = await source(KEYS[0]!)
+  const then = Date.now()
+  await $.tool.call({ tool: 'Edit', file_path: '/a.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1', agentId: 'id-engine' } as any)
+  await pane.advance(50)
+  if (bare(await source(KEYS[0]!)) !== bare(kind)) expect(await made()).toBeGreaterThanOrEqual(then)
   await pane.unmount()
 })
 
@@ -634,8 +670,31 @@ test('More and Less slide the rows, turn round when pressed on the way, and are 
   expect(await said(band)).not.toMatch(/Busy chat/)
   await band.press({ key: 'tall' })
   await band.advance(400)
-  expect(await tall()).toBe(undefined)
+  // Open, it waits: added only now, it would snap the rows shut for a moment.
+  const full = await tall()
+  expect(full).toBeGreaterThan(half)
+  await band.advance(2000)
+  expect(await tall()).toBe(full)
   expect(await said(band)).toMatch(/Busy chat/)
+  // Less begins at the full height, and from there only goes down.
+  await band.press({ key: 'tall' })
+  const down = [await tall()]
+  while (down.at(-1) !== undefined && down.length < 40) {
+    await band.advance(16)
+    down.push(await tall())
+  }
+  expect(down[0]).toBe(full)
+  expect(down.slice(0, -1).every((x, i) => i === 0 || x <= down[i - 1])).toBe(true)
+  // It takes longer to open: what comes is looked at.
+  await band.press({ key: 'tall' })
+  const up = [await tall()]
+  while (up.at(-1) !== full && up.length < 40) {
+    await band.advance(16)
+    up.push(await tall())
+  }
+  expect(up.length).toBeGreaterThan(down.length)
+  expect(up.length).toBeLessThan(25)
+  await band.advance(200)
   // Asked on the way shut: once, by its row, and then by the line.
   await band.press({ key: 'tall' })
   await band.advance(50)
@@ -661,6 +720,170 @@ test('More and Less slide the rows, turn round when pressed on the way, and are 
   await narrow.advance(400)
   expect(await narrow.find({ key: 'stop-id-engine' })).toBe(undefined)
   await narrow.unmount()
+})
+
+test('the folds of the panel slide the same way, and any number of them can be open', async ($, on) => {
+  const { clock } = await working($, on, { chats: [CHAT] })
+  await spawn($, 'solo', { background: true })
+  await clock.advance(6000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const tall = async (name: string): Promise<number | undefined> => (await pane.find({ key: `slide-${name}` })) === undefined ? undefined : (await pane.findAll({ type: 'Box', in: `slide-${name}` } as any)).map((x: any) => x.props.height).filter((x: any) => x !== undefined)[0]
+  const opened = async () => (await said(pane)).split(/Reading its steps|No steps written down|newest at the bottom/).length - 1
+  // Opened: from nothing, with its steps there from the start, to all of it.
+  await pane.press({ key: 'agent-id-engine' })
+  expect([await tall('steps:id-engine'), await opened()]).toEqual([1, 1])
+  await pane.advance(80)
+  const half = (await tall('steps:id-engine'))!
+  expect(half).toBeGreaterThan(1.5)
+  await pane.advance(400)
+  const full = (await tall('steps:id-engine'))!
+  expect(full).toBeGreaterThan(half)
+  // Another opened leaves the first as it is.
+  await pane.press({ key: 'agent-id-solo' })
+  await pane.advance(400)
+  expect([await tall('steps:id-engine'), await opened()]).toEqual([full, 2])
+  // Shut: from full, only downwards, its steps to be seen all the way.
+  await pane.press({ key: 'agent-id-engine' })
+  expect([await tall('steps:id-engine'), await opened()]).toEqual([full, 2])
+  await pane.advance(64)
+  expect(await tall('steps:id-engine')).toBeLessThan(full)
+  await pane.advance(300)
+  expect([await tall('steps:id-engine'), await opened()]).toEqual([undefined, 1])
+  // The other chats too; and pressed again on the way it turns round.
+  const chats = (await tall('others'))!
+  await pane.press({ key: 'others' })
+  expect([await tall('others'), /Busy chat/.test(await said(pane))]).toEqual([chats, true])
+  await pane.advance(48)
+  const way = (await tall('others'))!
+  await pane.press({ key: 'others' })
+  expect(Math.abs((await tall('others'))! - way)).toBeLessThan(1)
+  await pane.advance(400)
+  expect(await tall('others')).toBe(chats)
+  await pane.press({ key: 'others' })
+  await pane.advance(400)
+  expect([await tall('others'), /Busy chat/.test(await said(pane))]).toEqual([undefined, false])
+  // Pressed one right after the other, both count.
+  const both = await Promise.all([pane.press({ key: 'agent-id-engine' }), pane.press({ key: 'agent-id-solo' })])
+  expect(both.length).toBe(2)
+  await pane.advance(400)
+  expect([await tall('steps:id-engine') !== undefined, await opened()]).toEqual([true, 1])
+  await pane.press({ key: 'agent-id-engine' })
+  await pane.press({ key: 'agent-id-solo' })
+  await pane.advance(400)
+  // Without movement all is there or gone at once.
+  await pane.press({ key: 'motion' })
+  await pane.press({ key: 'agent-id-engine' })
+  expect([await tall('steps:id-engine'), await opened()]).toEqual([undefined, 2])
+  await pane.press({ key: 'agent-id-engine' })
+  expect(await opened()).toBe(1)
+  await pane.unmount()
+})
+
+const usageAt = (five: number, week: number, tokens = 620_000) => ({
+  context: { tokens, window: 1_000_000, percent: Math.round(tokens / 10_000) },
+  rateLimits: [{ kind: 'seven_day', percentUsed: week, resetsAt: new Date(T + 76 * 60 * MIN).toISOString() }, { kind: 'five_hour', percentUsed: five, resetsAt: new Date(T + 130 * MIN).toISOString() }],
+})
+const measure = ($: any, usage: object) => $.session.measure({ ...usage, changed: ['context', 'rateLimits'] })
+
+test('the panel says how full the chat is and what is used of the limits, on every surface', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  engine(on, {}, [], kept)
+  await start($)
+  const before = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await said(before)).not.toMatch(/Context|limit/)
+  await before.unmount()
+  await measure($, usageAt(41.7, 23))
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    if (surface !== 'terminal') expect(await said(pane)).toMatch(/620k of 1M/)
+    for (const words of [/Context/, /62%/, /5-hour limit/, /41%/, /resets in 2h 10m/, /Weekly limit/, /23%/, /resets in 3d 4h/]) expect(await said(pane)).toMatch(words)
+    // The bars are as long as they say.
+    const widths = (await pane.findAll({ type: 'Box' })).map((x: any) => x.props.width)
+    if (surface !== 'terminal') for (const width of ['62%', '41%', '23%']) expect(widths).toContain(width)
+    await pane.unmount()
+    // The line itself stays as it was.
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect(await said(band)).not.toMatch(/limit|Context/)
+    await band.unmount()
+  }
+})
+
+test('with nothing running a limit nearly used up is told in the line', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  engine(on, {}, [], kept)
+  await start($)
+  await measure($, usageAt(92, 23))
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await said(band)).toMatch(/5-hour limit 92% used, resets in 2h 10m/)
+  // Where there is less room it is said shorter, but never without its figure.
+  await $.ui.mount({ ...PANE, surface: 'desktop' }).then(async (pane: any) => { await pane.press({ key: 'others' }); await pane.unmount() })
+  for (const [columns, words] of [[60, /5-hour limit 92%/], [46, /5-hour (?:limit )?92%/]] as const) {
+    const narrow = await $.ui.mount({ ...BAND, surface: 'desktop', props: { ...BAND.props, bodyColumns: columns } } as any)
+    expect(await said(narrow)).toMatch(words)
+    await narrow.unmount()
+  }
+  await band.unmount()
+})
+
+test('a limit is told of once at 80 and once at 95 percent, whichever chat hears of it, and not with alerts off', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  engine(on, {}, [], kept)
+  const told: string[] = []
+  on('ui.notify', (_: any, e: any) => { told.push(`${e.title}: ${e.text}`); return { value: { isSent: true, channel: 'client' } } })
+  on('ui.toast', () => ({ value: undefined }))
+  await start($)
+  await measure($, usageAt(79.9, 23))
+  expect(told).toEqual([])
+  await measure($, usageAt(81, 23))
+  await measure($, usageAt(84, 23))
+  expect(told).toEqual(['5-hour limit 81% used: It resets in 2h 10m.'])
+  await measure($, usageAt(97, 23))
+  await measure($, usageAt(99, 23))
+  expect(told.length).toBe(2)
+  // Two chats hear of it in the same moment: the one that comes second says nothing.
+  kept.races = { limitsTold: [{ five_hour: { at: 95, resetsAt: T + 130 * MIN }, seven_day: { at: 80, resetsAt: T + 76 * 60 * MIN } }] }
+  await measure($, usageAt(99, 81))
+  expect(told.length).toBe(2)
+  // Told by another chat already.
+  await measure($, usageAt(10, 85))
+  expect(told.length).toBe(2)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'alerts' })
+  await pane.press({ key: 'alerts' })
+  const before = told.length
+  await measure($, usageAt(10, 96))
+  expect(told.length).toBe(before)
+  await pane.unmount()
+})
+
+test('a chat shows the newest figures any chat was given; one whose account has no limits shows none', async ($, on) => {
+  const kept: Record<string, unknown> = { usage: usageAt(12, 20) }
+  const clock = engine(on, {}, [], kept)
+  await start($)
+  await measure($, usageAt(12, 20))
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await said(pane)).toMatch(/12%/)
+  // Claude answers in another chat; here nothing happens but the look every ten seconds.
+  kept.limits = { v: 1, at: T, limits: [{ kind: 'five_hour', percent: 55, resetsAt: T + 130 * MIN }] }
+  await clock.advance(11_000)
+  expect(await said(pane)).toMatch(/55%/)
+  expect(await said(pane)).not.toMatch(/12%/)
+  // Something else in the store is not taken for figures.
+  kept.limits = { v: 1, limits: 'x' }
+  await clock.advance(11_000)
+  expect(await said(pane)).toMatch(/12%/)
+  // Stopped before its first reply, a chat says nothing about what the account has.
+  kept.limits = { v: 1, at: T, limits: [{ kind: 'five_hour', percent: 55, resetsAt: T + 130 * MIN }] }
+  kept.usage = { context: { window: 1_000_000 }, rateLimits: [] }
+  await measure($, kept.usage as object)
+  expect(await said(pane)).toMatch(/55%/)
+  expect(await said(pane)).not.toMatch(/Context/)
+  // An answer without any limits does, and a look later still.
+  kept.usage = { context: usageAt(0, 0).context, rateLimits: [] }
+  await clock.advance(11_000)
+  expect(await said(pane)).toMatch(/Context/)
+  expect(await said(pane)).not.toMatch(/limit/)
+  await pane.unmount()
 })
 
 for (const [chatSaid, told] of [['Stopped session "Busy chat".', /^Stopped Claude’s reply in Busy chat\.$/], ['Session "Busy chat" is idle; nothing to stop.', /^Could not stop Busy chat: Session "Busy chat" is idle; nothing to stop\.$/]] as const)
@@ -837,19 +1060,17 @@ test('the line has a moving bar whenever Claude or an agent is at work, and none
   on('agent.spawn', (_: any, e: any) => ({ model: 'm', agentId: `id-${e.description}` }))
   await start($)
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const frames = async () => (await band.findAll({ type: 'Box', in: 'moves-busy' } as any)).filter((x: any) => x.props.display) as any[]
+  const steps = async () => (await band.findAll({ type: 'Svg', in: 'moves-busy' } as any)).flatMap((x: any) => x.props.source.match(/<animate /g) ?? []).length
   // With nothing at work there is no such bar at all.
   expect(JSON.stringify(await band.drawn())).not.toMatch(/moves-busy/)
   await $.turn.start({ turnId: 't1', text: '' } as any)
   await clock.advance(1000)
-  const at = (await frames()).findIndex(x => x.props.display === 'flex')
-  expect((await frames()).length).toBe(8)
-  await band.advance(250)
-  expect((await frames()).findIndex(x => x.props.display === 'flex')).toBe((at + 1) % 8)
+  await band.advance(400)
+  expect(await steps()).toBe(8)
   expect(JSON.stringify(await band.drawn())).toMatch(/thinking/)
   await spawn($, 'engine')
   await clock.advance(1000)
-  expect((await frames()).length).toBe(8)
+  expect(await steps()).toBe(8)
   expect(await said(band)).toMatch(/engine/)
   await band.unmount()
 })
@@ -917,6 +1138,8 @@ test('the alerts switch says and shows whether they are on', async ($, on) => {
   for (const surface of SURFACES) {
     const pane = await $.ui.mount({ ...PANE, surface })
     expect((await pane.find({ key: 'alerts' }))?.text).toMatch(surface === 'terminal' ? /^Alerts on$/ : /^\u{1F514}\uFE0E  Alerts on$/u)
+    await pane.press({ key: 'alerts' })
+    expect((await pane.find({ key: 'alerts' }))?.text).toMatch(surface === 'terminal' ? /^Alerts silent$/ : /^\u{1F514}\uFE0E  Alerts silent$/u)
     await pane.press({ key: 'alerts' })
     expect((await pane.find({ key: 'alerts' }))?.text).toMatch(surface === 'terminal' ? /^Alerts off$/ : /^\u{1F515}\uFE0E  Alerts off$/u)
     await pane.press({ key: 'alerts' })
@@ -1175,4 +1398,154 @@ test('a tool call passes through untouched', async ($, on) => {
   await start($)
   const ran = await $.tool.call({ tool: 'Bash', command: 'echo hi' })
   expect((ran as any).result).toEqual({ stdout: 'hi' })
+})
+
+/** An agent of the workflow asks for something, as the engine tells of it. */
+const asksOk = async ($: any, agentId: string | undefined, id: string) => {
+  const call = $.tool.call({ tool: 'Bash', command: 'ask first', description: 'Delete the old menu', tool_use_id: id, ...(agentId ? { agentId } : {}) })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await $.classic.PermissionRequest({ hook_event_name: 'PermissionRequest', session_id: 's', transcript_path: '', cwd: '/', tool_name: 'Bash', tool_input: { command: 'ask first', description: 'Delete the old menu' }, ...(agentId ? { agent_id: agentId } : {}) })
+  return call
+}
+
+test('the agent that waits for approval is named, everywhere, until it may go on', { timeoutMs: 30_000 }, async ($, on) => {
+  let answer = (_: unknown) => {}
+  const gate = { isOpen: false }
+  const { clock, sounds, told } = await working($, on, { gate, held: new Promise(r => { answer = r }) })
+  await spawn($, 'reader', { workflow: { runId: 'wf_9', agentIndex: 2 } })
+  const call = asksOk($, 'id-reader', 't1')
+  await clock.advance(1000)
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect(await said(band)).toMatch(/reader needs your OK/)
+    await band.unmount()
+    const pane = await $.ui.mount({ ...PANE, surface })
+    const words = await said(pane)
+    for (const text of [/reader needs your OK/, /to run a command: Delete the old menu/, /Needs your OK/]) expect(words).toMatch(text)
+    await pane.unmount()
+  }
+  // One sound, however long it waits, and it is never called stuck for that.
+  expect(sounds).toEqual([])
+  for (let i = 0; i < 30; i++) await clock.advance(i < 5 ? 1000 : 30_000)
+  expect(sounds).toEqual(['sounds/needs-you.wav'])
+  expect(told.filter(x => /reader/.test(x))).toEqual([])
+  await $.session.state({ status: 'busy' })
+  gate.isOpen = true
+  await $.tool.run({ tool: 'Bash', command: 'ask first', tool_use_id: 't1', agentId: 'id-reader' } as any)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await said(band)).not.toMatch(/needs your OK/)
+  answer({ result: { stdout: '' } })
+  await call
+  await band.unmount()
+})
+
+test('of two calls that look the same, the one that was asked about keeps the mark', async ($, on) => {
+  const gate = { isOpen: false }
+  const waits: Record<string, (_: unknown) => void> = {}
+  const held = new Promise(r => { waits.far = r })
+  const { clock } = await working($, on, { gate, held })
+  await spawn($, 'reader', { workflow: { runId: 'wf_9', agentIndex: 2 } })
+  const grep = (id: string, path?: string) => $.tool.call({ tool: 'Grep', pattern: 'ask first', ...(path ? { path } : {}), tool_use_id: id, agentId: 'id-reader' } as never)
+  const far = grep('far', '/elsewhere')
+  const near = grep('near')
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await $.classic.PermissionRequest({ hook_event_name: 'PermissionRequest', session_id: 's', transcript_path: '', cwd: '/', tool_name: 'Grep', tool_input: { pattern: 'ask first', path: '/elsewhere' }, agent_id: 'id-reader' } as never)
+  await clock.advance(1000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await said(pane)).toMatch(/reader needs your OK/)
+  gate.isOpen = true
+  // Only the one that was asked about may go on: the mark goes with it, not with the other.
+  await $.tool.run({ tool: 'Grep', pattern: 'ask first', tool_use_id: 'near', agentId: 'id-reader' } as never)
+  expect(await said(pane)).toMatch(/reader needs your OK/)
+  await $.tool.run({ tool: 'Grep', pattern: 'ask first', path: '/elsewhere', tool_use_id: 'far', agentId: 'id-reader' } as never)
+  expect(await said(pane)).not.toMatch(/needs your OK/)
+  waits.far!({ result: {} })
+  await Promise.all([far, near])
+  await pane.unmount()
+})
+
+test('an old question that is slow to be recalled makes no sound, a new one does', async ($, on) => {
+  const kept: Record<string, any> = { 'chat:local_me': { v: 1, at: T, appId: 'local_me', runs: [], agents: 0, stuck: 0, asks: true, left: true, since: 7 } }
+  const sounds: string[] = []
+  let tell = () => {}
+  const slow = new Promise<void>(r => { tell = r })
+  on('audio.play', () => { sounds.push('sound'); return { value: undefined } })
+  on('session.state', (_: any, e: any) => ({ status: e.status }))
+  const clock = engine(on, {}, [], kept, { get_session: () => slow.then(() => JSON.stringify({ sessionId: 'local_me', title: 'Me' })) })
+  const started = start($)
+  await clock.advance(3000)
+  tell()
+  await started
+  await clock.advance(9000)
+  expect(kept['chat:local_me'].asks).toBe(true)
+  expect(sounds).toEqual([])
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await clock.advance(4000)
+  expect(sounds).toEqual(['sound'])
+})
+
+test('only what waits for the person says so: a long name is cut for it in a terminal, and a quiet agent keeps its own', async ($, on) => {
+  let answer = (_: unknown) => {}
+  const { clock } = await working($, on, { held: new Promise(r => { answer = r }) })
+  const name = 'Review of the whole checkout flow and every page that leads to it'
+  await $.tool.call({ tool: 'TaskStop', task_id: 'w1' } as never)
+  await spawn($, name, {})
+  const narrow = { ...BAND, props: { ...BAND.props, bodyColumns: 60 } }
+  await clock.advance(7 * MIN)
+  const quiet = await $.ui.mount({ ...narrow, surface: 'desktop' })
+  expect(await said(quiet)).not.toMatch(/Needs you/)
+  await quiet.unmount()
+  const call = asksOk($, `id-${name}`, 't1')
+  await clock.advance(1000)
+  const app = await $.ui.mount({ ...narrow, surface: 'desktop' })
+  expect(await said(app)).toMatch(/Needs you/)
+  await app.unmount()
+  const terminal = await $.ui.mount({ ...narrow, surface: 'terminal' })
+  expect((await said(terminal)).split('\n')).toContain(' needs your OK')
+  answer({ result: {} })
+  await call
+  await terminal.unmount()
+})
+
+test('a no takes the mark away too, and Claude itself asking says so', async ($, on) => {
+  let answer = (_: unknown) => {}
+  const { clock, sounds } = await working($, on, { held: new Promise(r => { answer = r }) })
+  const call = asksOk($, undefined, 't1')
+  await clock.advance(1000)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await said(pane)).toMatch(/Claude needs your OK/)
+  answer({ deny: 'not this one' })
+  await call
+  await $.session.state({ status: 'busy' })
+  expect(await said(pane)).not.toMatch(/needs your OK/)
+  await clock.advance(5000)
+  // Answered at once: no sound.
+  expect(sounds).toEqual([])
+  await pane.unmount()
+})
+
+test('silent or off, alerts make no sound; turned on again they let themselves be heard', async ($, on) => {
+  const { clock, sounds, toasts } = await working($, on, { kept: { hasSound: false }, chats: [CHAT] })
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await clock.advance(6000)
+  expect(sounds).toEqual([])
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'alerts' })
+  expect(sounds).toEqual([])
+  await pane.press({ key: 'alerts' })
+  await clock.advance(10)
+  expect(sounds).toEqual(['sounds/needs-you.wav'])
+  expect(toasts.at(-1)).toBe('Alerts are on.')
+  await pane.unmount()
+})
+
+test('another chat that comes to need the person is heard here, the one on the screen', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const { clock, sounds, toasts } = await working($, on, { kept, chats: [CHAT] })
+  await clock.advance(6000)
+  expect(sounds).toEqual([])
+  kept['chat:local_c'] = { v: 1, appId: 'local_c', runs: [], agents: 1, stuck: 0, asks: true, at: T + 8000 }
+  await clock.advance(12_000)
+  expect(toasts).toEqual(['Busy chat needs you'])
+  expect(sounds).toEqual(['sounds/needs-you.wav'])
 })

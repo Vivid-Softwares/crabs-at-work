@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
-  addBeat, brief, doingOf, EMPTY, endById, endingsOf, foldBacked, foldFiles, healthOf, heard, askedIn, isAnswer, joinOthers, launchesIn, MINUTE, noteOf, parseApp, parseJournal, parseRunRecord, parseScript, phasesOf, progressOf, segmentsOf, setCost, SLOTS, snapshotOf, span, spansOf, startAgent, startTask, stepEnded, stepStarted, toolEnded, toolStarted, unlistedRuns, upsertRun,
+  addBeat, askersOf, brief, byUrgency, doingOf, EMPTY, endById, endingsOf, foldBacked, foldFiles, healthOf, heard, askedIn, isAnswer, joinOthers, launchesIn, MINUTE, noteOf, parseApp, parseJournal, parseRunRecord, parseScript, phasesOf, progressOf, segmentsOf, setCost, SLOTS, snapshotOf, span, spansOf, startAgent, startTask, stepEnded, stepStarted, toolAllowed, toolAsks, toolEnded, toolStarted, unlistedRuns, upsertRun,
 } from './core'
 import type { Snapshot } from '../types'
 import type { AppRow } from './core'
 import { TRACK_H, drawn, trackOf, trackSvg, windowOf } from './svg'
+import { ROUND_MS, onBeat } from './turns'
 import { costOf, dollarsOf, priceOfTally, tally } from './cost'
 import { parseSteps } from './steps'
 
@@ -220,7 +221,7 @@ describe('the rest', () => {
     for (let i = 1; i < 400; i++) b = heard(b, 'a', T + i * 2 * MINUTE)
     const now = T + 800 * MINUTE
     const win = windowOf([T], now)
-    const source = trackSvg(...trackOf(1592, b.agents[0]!, win.from, win.to, now), null)
+    const source = trackSvg(...trackOf(1592, b.agents[0]!, win.from, win.to, now), false)
     expect(source.length).toBeLessThan(65_536)
     expect(source).toContain(`height="${TRACK_H}"`)
     expect(source).not.toMatch(/<b>|NaN|undefined|animation|@keyframes/)
@@ -356,10 +357,56 @@ describe('what a review found', () => {
     }
   })
 
-  test('four frames of the widest picture fit in what one part may draw', () => {
-    const all = (x: Parameters<typeof drawn>[0]) => [0, 1, 2, 3].reduce((sum, n) => sum + drawn(x, n).length, 0)
+  test('the widest picture that moves fits in what one part may draw', () => {
+    const all = (x: Parameters<typeof drawn>[0]) => drawn(x, true).length
     expect(all({ draw: 'bar', facts: [1600, 0.95, 0.05, 'Build 1/4', 'live'] })).toBeLessThan(90_000)
     expect(all({ draw: 'phase', facts: [1600, 1, 'live', false] })).toBeLessThan(90_000)
     expect(all({ draw: 'track', facts: [1600, 'live', 'bad', false, 0, Array(80).fill('w3 i3').join(' ')] })).toBeLessThan(90_000)
   })
+})
+
+test('an agent that waits for the person is asking, however long, and its wait is not its work', () => {
+  const min = 60_000
+  let b = startAgent(EMPTY, { id: 'a', name: 'reader', runId: '', at: T, isHeard: true })
+  b = startAgent(b, { id: 'b', name: 'other', runId: '', at: T, isHeard: true })
+  b = toolStarted(b, 'a', { id: 't1', tool: 'Bash', note: 'one', at: T })
+  b = toolStarted(b, 'a', { id: 't2', tool: 'Bash', note: 'two', at: T })
+  b = toolAsks(b, 'a', 'Bash', 'one', T + 1000)
+  expect(b.agents[0]!.open.map(t => [t.id, t.asksAt])).toEqual([['t1', T + 1000], ['t2', undefined]])
+  expect(askersOf(b).map(a => a.name)).toEqual(['reader'])
+  expect(healthOf(b.agents[0]!, T + 60 * min)).toBe('asking')
+  expect(byUrgency(b.agents, T + 60 * min)[0]!.name).toBe('reader')
+  b = toolEnded(b, 'a', 't2', T + 2000)
+  expect(spansOf(b.agents[0]!, T + 20 * min).work.every(([, to]) => to <= T + 2000)).toBe(true)
+  // Allowed: the clock of the command starts now.
+  b = toolAllowed(b, 'a', 't1', T + 20 * min)
+  expect(b.agents[0]!.open).toEqual([{ id: 't1', tool: 'Bash', note: 'one', at: T + 20 * min }])
+  expect(healthOf(b.agents[0]!, T + 21 * min)).toBe('working')
+  // Of two with the same note the one with the same input asks; a no leaves the wait out of its work.
+  const two = ['u1', 'u2'].reduce((x, id) => toolStarted(x, 'b', { id, tool: 'Grep', note: 'price', at: T }), b)
+  const asks = toolAsks(two, 'b', 'Grep', 'price', T + 1000, id => id === 'u1')
+  expect(asks.agents[1]!.open.map(t => t.asksAt !== undefined)).toEqual([true, false])
+  const refused = toolEnded(toolEnded(asks, 'b', 'u2', T + 2000), 'b', 'u1', T + 20 * min)
+  expect(spansOf(refused.agents[1]!, T + 20 * min).work.some(([from, to]) => from < T + 10 * min && to > T + 10 * min)).toBe(false)
+  // One that never had to ask changes nothing.
+  expect(toolAllowed(b, 'a', 't1', T + 22 * min)).toBe(b)
+})
+
+test('pictures step on one beat, whenever each was handed over', () => {
+  const crab = drawn({ draw: 'crab', facts: ['reading', false] }, true)
+  expect(ROUND_MS % 1000).toBe(0)
+  const [early, late] = [onBeat(crab, 10_300), onBeat(crab, 13_700)]
+  expect(early).toMatch(/^<svg id="m10300" [^]*begin="-0\.3s"/)
+  expect(late).toMatch(/^<svg id="m13700" [^]*begin="-1\.7s"/)
+  expect(early).not.toMatch(/begin="0s"/)
+  for (const x of drawn({ draw: 'bar', facts: [252, 0.4, 0.2, 'Build 1/4', 'live'] }, true).match(/ dur="[^"]*"/g)!) expect(ROUND_MS % (parseFloat(x.slice(6)) * 1000)).toBe(0)
+})
+
+test('the busy wave runs to the right, its fading tail behind it', () => {
+  // From left to right, how bright the strips are at one moment.
+  const strips = [...drawn({ draw: 'busy', facts: [240, '', 'live'] }, false).matchAll(/ opacity="([^"]*)"/g)].map(x => Number(x[1]))
+  expect(strips).toEqual([1, 0.65, 0.35, 0.2, 0.2, 0.35, 0.55, 0.8])
+  // A step later each is as bright as the one on its left was.
+  const later = [...drawn({ draw: 'busy', facts: [240, '', 'live'] }, true).matchAll(/values="[^;]*;([^;]*);/g)].map(x => Number(x[1]))
+  expect(later).toEqual([0.8, 1, 0.65, 0.35, 0.2, 0.2, 0.35, 0.55])
 })

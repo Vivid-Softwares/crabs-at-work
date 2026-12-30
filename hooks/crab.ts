@@ -1,8 +1,10 @@
 // The pixel crabs of savvy-progress 1.2.1 (https://github.com/johnnyvizz/claude-kit),
 // Copyright (c) 2026 johnnyvizz, MIT: see THIRD-PARTY.md. Changed here: which costume means what, and
-// the motion is a round of still frames (see frames.tsx).
+// the motion is a round of whole steps (see turns.ts).
 // Pixel Clawd from DockCrab (Clawdy): a 24×18 crab on a 30×28 grid, here one
 // costume per kind of work. The body keeps the clay; the kind's color lives in the costume's accent.
+import { moved, turns } from './turns'
+
 const CLAY = '#D97757'
 const INK = '#1F1E1D'
 
@@ -87,36 +89,35 @@ const ACCENT: Record<string, string> = { fable: '#7F77DD', heavy: '#D85A30', car
 /** The crab's drawing grid is this many units wide, props included. */
 export const CRAB_BOX = 30
 
-/** Frames in one round of a crab's motion. */
-export const CRAB_FRAMES = 4
+/** How long a crab stands in each of its four poses. */
+const POSE_MS = 250
 
-const at = (frame: number, ...values: number[]): number => values[frame % CRAB_FRAMES] ?? 0
+const shift = (xs: number[], ys: number[]): string => moved('translate', xs.map((x, i) => `${x},${ys[i]}`), POSE_MS)
+const swing = (degrees: number[], x: number, y: number): string => moved('rotate', degrees.map(d => `${d} ${x} ${y}`), POSE_MS)
+const blink = (...isLit: boolean[]): string => turns('opacity', isLit.map(x => (x ? 1 : 0.15)), POSE_MS)
+const STILL = [0, 0, 0, 0]
 
-/** Where a part of the crab stands in one frame: the walk, and what each costume does with its prop. */
-const poseOf = (part: string, costume: string, frame: number): string => {
-  const move = (x: number, y: number) => ` transform="translate(${x},${y})"`
-  const turn = (deg: number, x: number, y: number) => ` transform="rotate(${deg} ${x} ${y})"`
-  const blink = (isOff: boolean) => (isOff ? ' opacity=".15"' : '')
+/** How a part of the crab moves: the walk, and what each costume does with its prop. */
+const motionOf = (part: string, costume: string): string => {
   switch (part) {
-    case 'la': return costume === 'fable' ? '' : move(0, at(frame, -1, 0, -1, 0))
-    case 'lb': return costume === 'fable' ? '' : move(0, at(frame, 0, -1, 0, -1))
-    case 'bd': return costume === 'fable' ? '' : move(0, at(frame, 0, 1, 0, 1))
-    case 'ant': return blink(frame >= 2)
-    case 'star': return blink(frame % 2 === 1)
-    case 'gl': return blink(frame < 2)
-    case 'pan': return turn(at(frame, 0, -12, -12, 0), 22, 9.5)
-    case 'egg': return at(frame, 0, 1, 1, 0) ? ` transform="translate(0,${at(frame, 0, -5, -3, 0)})"` : ''
-    case 'flag': return frame % 2 ? ' transform="translate(26,2.5) skewY(-12) scale(.85,1) translate(-26,-2.5)"' : ''
+    case 'la': return costume === 'fable' ? '' : shift(STILL, [-1, 0, -1, 0])
+    case 'lb': return costume === 'fable' ? '' : shift(STILL, [0, -1, 0, -1])
+    case 'bd': return costume === 'fable' ? '' : shift(STILL, [0, 1, 0, 1])
+    case 'ant': return blink(true, true, false, false)
+    case 'star': return blink(true, false, true, false)
+    case 'gl': return blink(false, false, true, true)
+    case 'pan': return swing([0, -12, -12, 0], 22, 9.5)
+    case 'egg': return shift(STILL, [0, -5, -3, 0])
     case 'it':
-      return costume === 'heavy' ? move(at(frame, 0, -1, -2, -1), at(frame, 0, 1, 2, 1))
-        : costume === 'careful' ? turn(at(frame, 0, -18, -35, -18), 4, 14)
-        : turn(at(frame, 0, 12, 25, 12), 27.5, 16)
+      return costume === 'heavy' ? shift([0, -1, -2, -1], [0, 1, 2, 1])
+        : costume === 'careful' ? swing([0, -18, -35, -18], 4, 14)
+        : swing([0, 12, 25, 12], 27.5, 16)
     default: return ''
   }
 }
 
-/** One frame of a crab; with no `frame` it stands still. */
-export const crab = (x: number, y: number, costume: string, dim = false, scale = 1, frame: number | null = null): string => {
+/** A crab, moving or standing still. */
+export const crab = (x: number, y: number, costume: string, dim = false, scale = 1, moves = false): string => {
   const groups = new Map<string, { c: string; d: string }[]>([['bd', []]])
   const f: Fill = (cx, cy, w, h, c, cls = 'bd') => {
     if (!groups.has(cls)) groups.set(cls, [])
@@ -128,11 +129,16 @@ export const crab = (x: number, y: number, costume: string, dim = false, scale =
   }
   const draw = COSTUMES[costume] ?? ((g: Fill) => crabBody(g))
   draw(f, ACCENT[costume] ?? '#888780')
-  const pose = (part: string) => (frame === null ? '' : poseOf(part, costume, frame))
+  const motion = (part: string) => (moves ? motionOf(part, costume) : '')
   const inked = (k: string) => (groups.get(k) ?? []).map(x => `<path fill="${x.c}" d="${x.d}"/>`).join('')
-  const part = (k: string) => (pose(k) ? `<g${pose(k)}>${inked(k)}</g>` : inked(k))
+  const part = (k: string) => (motion(k) ? `<g>${motion(k)}${inked(k)}</g>` : inked(k))
+  // A flag that flutters is two flags, seen by turns.
+  const flag = () => (moves
+    ? `<g>${turns('opacity', [1, 0, 1, 0], POSE_MS)}${inked('flag')}</g><g opacity="0" transform="translate(26,2.5) skewY(-12) scale(.85,1) translate(-26,-2.5)">${turns('opacity', [0, 1, 0, 1], POSE_MS)}${inked('flag')}</g>`
+    : inked('flag'))
   // What it wears and holds bobs with its body; the legs, drawn last, do not.
-  const props = [...groups.keys()].filter(k => k !== 'bd' && k !== 'la' && k !== 'lb').map(part).join('')
-  const lift = frame !== null && costume === 'fable' ? at(frame, 0, -1, -2, -1) : 0
-  return `<g transform="translate(${x},${y + lift * scale}) scale(${scale})" opacity="${dim ? 0.45 : 1}" shape-rendering="crispEdges"><g${pose('bd')}>${inked('bd')}${props}</g>${part('la')}${part('lb')}</g>`
+  const props = [...groups.keys()].filter(k => k !== 'bd' && k !== 'la' && k !== 'lb').map(k => (k === 'flag' ? flag() : part(k))).join('')
+  // An astronaut floats, all of it.
+  const float = moves && costume === 'fable' ? shift(STILL, [0, -1, -2, -1]) : ''
+  return `<g transform="translate(${x},${y}) scale(${scale})" opacity="${dim ? 0.45 : 1}" shape-rendering="crispEdges"><g>${float}<g>${motion('bd')}${inked('bd')}${props}</g>${part('la')}${part('lb')}</g></g>`
 }

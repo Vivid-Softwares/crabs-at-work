@@ -4,7 +4,8 @@ export type Status = 'running' | 'done' | 'failed' | 'stopped'
 /** A stretch of activity, from and to in milliseconds. */
 export type Beat = [number, number]
 
-export type OpenTool = { id: string; tool: string; note: string; at: number }
+/** `asksAt`: since when it waits for the person to allow it. */
+export type OpenTool = { id: string; tool: string; note: string; at: number; asksAt?: number }
 
 export type Agent = {
   id: string
@@ -97,6 +98,11 @@ export type Snapshot = {
  */
 export type OtherChat = { id: string; title: string; state: string; link: string; isRunning?: boolean; work: Snapshot | null }
 
+/** How full this chat is, in tokens and percent. */
+export type Fill = { tokens: number; window: number; percent: number }
+/** One of the account's limits: how much is used, and when it starts again; 0 where that is not known. */
+export type Limit = { kind: string; percent: number; resetsAt: number }
+
 export type Motion = 'full' | 'still' | 'light'
 
 /**
@@ -111,15 +117,20 @@ export type Motion = 'full' | 'still' | 'light'
 export type View = {
   hasOthers: boolean
   isDoneFolded: boolean
-  openRun: string
-  openAgent: string
+  /** Any number at once: one that shuts as another opens would shake all that is under them. */
+  openRuns: string[]
+  openAgents: string[]
   hasAlerts: boolean
+  /** Alerts come with a sound when a chat needs the person; left out, they do. */
+  hasSound?: boolean
   askStop: string
   isTall: boolean
   /** `still`: the pictures stand still. `light`: words alone. Left out, everything moves. */
   motion?: Motion
   /** The rows under the line are on their way open or shut. */
   slide?: '' | 'opening' | 'closing'
+  /** The folds of the panel that are on their way, by name: `steps:` and `run:` with an id, `done`, `others`. */
+  moving?: Record<string, 'opening' | 'closing'>
 }
 
 declare module 'claude-code' {
@@ -128,11 +139,16 @@ declare module 'claude-code' {
       board: Shaped<Board>
       others: Shaped<OtherChat[]>
       view: Shaped<View>
-      detail: Shaped<Detail | null>
+      /** The steps of each agent that is open, or still on its way shut. */
+      details: Shaped<Detail[]>
       /** What this chat would have cost at API list prices, as the engine counts it; 0 while unknown. */
       chatUsd: number
       /** Some of it ran on a model whose price is not known. */
       isUsdPart: boolean
+      /** Null until Claude has answered once. */
+      fill: Shaped<Fill | null>
+      /** Empty where the account has none, or none was told yet. */
+      limits: Shaped<Limit[]>
       /** The desktop app has said which chats there are. */
       hasApp: boolean
       tick: number

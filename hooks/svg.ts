@@ -3,18 +3,20 @@
 //
 // The desktop app builds a new picture whenever one character of its source or alt differs,
 // and repaints one that moves by itself without end: both made scrolling stutter. So a picture
-// here is small, never carries the time, and only shows what changes now and then. What moves is
-// a round of still frames (frames.tsx); words and clocks are the app's own text (clock.tsx).
+// here is small, never carries the time, and only shows what changes now and then. One that moves
+// does it by itself, in whole steps (turns.ts): nothing runs for it in between. Words and clocks
+// are the app's own text (clock.tsx).
 import type { Agent, Board } from '../types'
 import { type Health, type Kind, MINUTE, spansOf, healthOf } from './core'
 import { CRAB_BOX, crab } from './crab'
+import { turns } from './turns'
 
 const FONT = `font-family="'Segoe UI',system-ui,-apple-system,sans-serif"`
 const CELL = 3
 
 export type Look = 'live' | 'ok' | 'warn' | 'bad' | 'off'
 export const LOOKS: Record<Health, Look> = {
-  working: 'live', waiting: 'live', running: 'live', quiet: 'warn', stuck: 'bad', failed: 'bad', done: 'ok', stopped: 'off',
+  working: 'live', asking: 'live', waiting: 'live', running: 'live', quiet: 'warn', stuck: 'bad', failed: 'bad', done: 'ok', stopped: 'off',
 }
 
 // A picture cannot see the app's theme, so it carries its own light and dark inks.
@@ -71,17 +73,19 @@ const noise = (x: number, y: number): number => {
   const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453
   return s - Math.floor(s)
 }
-/** Frames in one round of the twinkle, and how bright a pixel is in each. */
-export const TWINKLE = 4
+/** How bright a pixel is in each step of the twinkle. */
 const GLOW = [1, 0.68, 0.35, 0.68]
-/** The dots in one colour; with a `frame` they glow by turns. */
-const field = (look: Look, move: string, cols: number, rows: number, densityAt: (col: number) => number, frame: number | null): string =>
-  frame === null
+const TWINKLE = GLOW.length
+const TWINKLE_MS = 500
+/** `values`, begun at the one with this number. */
+const from = <T>(values: readonly T[], at: number): T[] => values.map((_, i) => values[(at + i) % values.length]!)
+/** The dots in one colour; where it moves they glow by turns. */
+const field = (look: Look, move: string, cols: number, rows: number, densityAt: (col: number) => number, moves: boolean): string =>
+  !moves
     ? `<path class="d ${look}" transform="${move}" d="${dots(cols, rows, densityAt)}"/>`
     : GLOW.map((_, group) => {
       const d = dots(cols, rows, densityAt, group)
-      const glow = GLOW[(group + frame) % TWINKLE]!
-      return d ? `<path class="d ${look}" transform="${move}"${glow < 1 ? ` opacity="${glow}"` : ''} d="${d}"/>` : ''
+      return d ? `<path class="d ${look}" transform="${move}" d="${d}">${turns('opacity', from(GLOW, group), TWINKLE_MS)}</path>` : ''
     }).join('')
 /** Each row is one dashed line, two pixels thick: far less text than a square for every dot. */
 const dots = (cols: number, rows: number, densityAt: (col: number) => number, group = -1): string => {
@@ -102,7 +106,7 @@ const dots = (cols: number, rows: number, densityAt: (col: number) => number, gr
 export const BAR_H = 22
 
 /** `value` is the share done and `ahead` the share handed out; the pill rides at the head of what is done. */
-export const barSvg = remembered((W: number, value: number, ahead: number, pill: string, look: Look, frame: number | null): string => {
+export const barSvg = remembered((W: number, value: number, ahead: number, pill: string, look: Look, moves: boolean): string => {
   const cols = Math.floor((W - 2) / CELL)
   const pillW = Math.min(W, 24 + widthOf(pill, 13))
   const filled = Math.floor(value * cols)
@@ -114,14 +118,17 @@ export const barSvg = remembered((W: number, value: number, ahead: number, pill:
   const density = (c: number) => (isBehind(c) ? 0 : c < filled ? 0.4 + 0.58 * (c / Math.max(1, filled)) ** 1.2 : c < handed ? 0.16 : 0)
   return page(W, BAR_H,
     `${style([...new Set(['k', 'pt', look] as const)])}<clipPath id="c"><rect width="${W}" height="${BAR_H}" rx="11"/></clipPath><rect class="k" width="${W}" height="${BAR_H}" rx="11"/>` +
-    `<g clip-path="url(#c)">${field(look, 'translate(1.5,1.5)', cols, Math.floor((BAR_H - 1) / CELL), density, frame)}</g><rect x="${n(pillX)}" width="${n(pillW)}" height="${BAR_H}" rx="11" class="${look}"/>` +
+    `<g clip-path="url(#c)">${field(look, 'translate(1.5,1.5)', cols, Math.floor((BAR_H - 1) / CELL), density, moves)}</g><rect x="${n(pillX)}" width="${n(pillW)}" height="${BAR_H}" rx="11" class="${look}"/>` +
     `<text x="${n(pillX + pillW / 2)}" y="15.6" class="pt" font-size="13" font-weight="600" text-anchor="middle" ${FONT}>${xml(cut(pill, 13, pillW - 16))}</text>`)
 }, 40)
 
 /** Steps in one round of the busy bar. */
-export const BUSY = 8
+/** How bright a dot of the wave is in each step: it comes up at once and fades slowly, as a tail behind it. */
+const WAVE = [1, 0.8, 0.55, 0.35, 0.2, 0.2, 0.35, 0.65]
+const BUSY = WAVE.length
+const WAVE_MS = 250
 /** Work that cannot be measured: what it is at, and a wave of dots that runs on without end. It never stands for a share done. */
-export const busySvg = remembered((W: number, pill: string, look: Look, frame: number | null): string => {
+export const busySvg = remembered((W: number, pill: string, look: Look, moves: boolean): string => {
   const cols = Math.floor((W - 2) / CELL)
   const rows = Math.floor((BAR_H - 1) / CELL)
   const pillW = pill === '' ? 0 : Math.min(W, 24 + widthOf(pill, 13))
@@ -129,8 +136,8 @@ export const busySvg = remembered((W: number, pill: string, look: Look, frame: n
   // Each step of the wave is two dots wide, and one step on in every frame.
   const waves = Array.from({ length: BUSY }, (_, step) => {
     const d = dots(cols, rows, c => (c < first || Math.floor(c / 2) % BUSY !== step ? 0 : 0.5))
-    const from = (step - (frame ?? 0) + BUSY) % BUSY
-    return d ? `<path class="d ${look}" transform="translate(1.5,1.5)" opacity="${[1, 0.8, 0.55, 0.35, 0.2, 0.2, 0.35, 0.65][(BUSY - from) % BUSY]}" d="${d}"/>` : ''
+    const glow = from(WAVE, (BUSY - step) % BUSY)
+    return d ? `<path class="d ${look}" transform="translate(1.5,1.5)" opacity="${glow[0]}" d="${d}">${moves ? turns('opacity', glow, WAVE_MS) : ''}</path>` : ''
   }).join('')
   return page(W, BAR_H,
     `${style(['k', 'pt', look])}<clipPath id="c"><rect width="${W}" height="${BAR_H}" rx="11"/></clipPath><rect class="k" width="${W}" height="${BAR_H}" rx="11"/><g clip-path="url(#c)">${waves}</g>` +
@@ -140,10 +147,10 @@ export const busySvg = remembered((W: number, pill: string, look: Look, frame: n
 export const TRACK_H = 11
 
 /** One phase: filled by the share of its agents that are done, faint where they are still at it. */
-export const phaseSvg = remembered((W: number, share: number, look: Look, isEmpty: boolean, frame: number | null): string => {
+export const phaseSvg = remembered((W: number, share: number, look: Look, isEmpty: boolean, moves: boolean): string => {
   const cols = Math.floor((W - 1) / CELL)
   const full = Math.round(cols * share)
-  return page(W, TRACK_H, `${style(['k', look])}<rect class="k" width="${W}" height="${TRACK_H}" rx="3"/>${isEmpty ? '' : field(look, 'translate(1,1.5)', cols, 3, c => (c < full ? 0.9 : 0.16), frame)}`)
+  return page(W, TRACK_H, `${style(['k', look])}<rect class="k" width="${W}" height="${TRACK_H}" rx="3"/>${isEmpty ? '' : field(look, 'translate(1,1.5)', cols, 3, c => (c < full ? 0.9 : 0.16), moves)}`)
 })
 
 // ---- A life in pixels: thick where it worked, thin where it thought, all colour where it went silent
@@ -159,8 +166,8 @@ export const windowOf = (starts: number[], now: number): { from: number; to: num
 }
 
 const TILE = 32
-const tile = remembered((id: string, density: number, look: Look, frame: number | null): string =>
-  `<pattern id="${id}" width="${TILE * CELL}" height="${TRACK_H}" patternUnits="userSpaceOnUse">${field(look, 'translate(1,1.5)', TILE, 3, () => density, frame)}</pattern>`)
+const tile = remembered((id: string, density: number, look: Look, moves: boolean): string =>
+  `<pattern id="${id}" width="${TILE * CELL}" height="${TRACK_H}" patternUnits="userSpaceOnUse">${field(look, 'translate(1,1.5)', TILE, 3, () => density, moves)}</pattern>`)
 
 /** All a track's picture is made of: its colours, where it starts, and its stretches as `w12 i3 t5`, in dots. */
 export type Track = [width: number, look: Look, tail: Look | '', isOver: boolean, first: number, stretches: string]
@@ -200,7 +207,7 @@ export const trackOf = (W: number, a: Agent, from: number, to: number, now: numb
   return [W, look, tail ? LOOKS[health] : '', a.status !== 'running', first, stretches.join(' ')]
 }
 
-export const trackSvg = remembered((W: number, look: Look, tail: Look | '', isOver: boolean, first: number, stretches: string, frame: number | null): string => {
+export const trackSvg = remembered((W: number, look: Look, tail: Look | '', isOver: boolean, first: number, stretches: string, moves: boolean): string => {
   let c = first
   const body = stretches.split(' ').map(x => {
     const cols = Number(x.slice(1))
@@ -209,7 +216,7 @@ export const trackSvg = remembered((W: number, look: Look, tail: Look | '', isOv
     return rect
   }).join('')
   return page(W, TRACK_H,
-    `${style([...new Set(['k', look, ...(tail ? [tail] : [])] as const)])}${tile('w', 0.92, look, frame)}${tile('i', 0.24, look, frame)}${tail ? tile('t', 1, tail, frame) : ''}` +
+    `${style([...new Set(['k', look, ...(tail ? [tail] : [])] as const)])}${tile('w', 0.92, look, moves)}${tile('i', 0.24, look, moves)}${tail ? tile('t', 1, tail, moves) : ''}` +
     `<rect class="k" width="${W}" height="${TRACK_H}" rx="3"/><g${isOver ? ' opacity=".75"' : ''}>${body}</g>`)
 })
 
@@ -226,9 +233,9 @@ export const CRAB_W = 26
 export const CRAB_H = 24
 /** How far each is lifted, on the crab's own grid, so that hat and body together sit level with the words beside them. */
 const LIFT: Record<string, number> = { other: 4, careful: 2, explore: 1 }
-export const crabSvg = remembered((kind: Kind, isAsleep: boolean, frame: number | null): string => {
+export const crabSvg = remembered((kind: Kind, isAsleep: boolean, moves: boolean): string => {
   const scale = CRAB_W / CRAB_BOX
-  return page(CRAB_W, CRAB_H, crab(0, -(LIFT[COSTUME[kind]] ?? 0) * scale, COSTUME[kind], isAsleep, scale, frame))
+  return page(CRAB_W, CRAB_H, crab(0, -(LIFT[COSTUME[kind]] ?? 0) * scale, COSTUME[kind], isAsleep, scale, moves))
 })
 
 /** A speech bubble the size of a crab: another chat. Its own colour, as none of the crabs and bars have; how it stands is said in words. */
@@ -244,9 +251,9 @@ export type Drawing =
   | { draw: 'track'; facts: Track }
   | { draw: 'crab'; facts: [kind: Kind, isAsleep: boolean] }
 
-/** One frame of it, or with null the picture standing still. */
-export const drawn = (x: Drawing, frame: number | null): string =>
-  x.draw === 'bar' ? barSvg(...x.facts, frame) : x.draw === 'busy' ? busySvg(...x.facts, frame) : x.draw === 'phase' ? phaseSvg(...x.facts, frame) : x.draw === 'track' ? trackSvg(...x.facts, frame) : crabSvg(...x.facts, frame)
+/** The picture itself, moving or standing still. */
+export const drawn = (x: Drawing, moves: boolean): string =>
+  x.draw === 'bar' ? barSvg(...x.facts, moves) : x.draw === 'busy' ? busySvg(...x.facts, moves) : x.draw === 'phase' ? phaseSvg(...x.facts, moves) : x.draw === 'track' ? trackSvg(...x.facts, moves) : crabSvg(...x.facts, moves)
 
 export const isLiveBoard = (b: Board): boolean =>
   b.main.isWorking || [...b.runs, ...b.agents, ...b.tasks].some(x => x.status === 'running')
